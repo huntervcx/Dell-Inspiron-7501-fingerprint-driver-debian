@@ -24,6 +24,7 @@
 #include <stdatomic.h>
 
 #define GOODIX_TLS_SERVER_PORT 4433
+#define GOODIX_TLS_PSK_MAX 64
 
 // static const guint8 goodix_511_psk_0[64] = {0};
 static const guint8 goodix_511_psk_0[] = {
@@ -72,6 +73,10 @@ typedef struct _GoodixTlsServer {
 
 // This is called only once to init the TLS server.
 // Return TRUE on success, FALSE otherwise and error should be set.
+/* Set the TLS pre-shared key used by the next handshakes (default: 32 zero
+ * bytes). */
+void goodix_tls_set_psk(const guint8* psk, gsize len);
+
 gboolean goodix_tls_server_init(GoodixTlsServer* self, GError** error);
 
 gboolean goodix_tls_init_cli(GoodixTlsServer* self, GError** err);

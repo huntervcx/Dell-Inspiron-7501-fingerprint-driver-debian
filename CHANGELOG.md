@@ -6,6 +6,17 @@
 
 - Automated tests (`tools/run-tests.sh`, GitHub Actions workflow), see
   docs/TESTING.md.
+- **Dual boot without flashing (experimental).** The driver can use the key
+  Windows paired the sensor with, read from `/etc/goodix538d/psk`
+  (`GOODIX53XD_PSK_FILE` overrides the path) and checked against the hash
+  stored on the sensor. When the sensor does not use the driver's key, the
+  driver saves the copy of the key that Windows sealed on the sensor, and
+  `tools/recover-windows-psk.py` unseals it offline from the Windows
+  partition. See [docs/WINDOWS.md](docs/WINDOWS.md). Without the key file
+  nothing changes. Driver side tested on a flashed sensor (key file present,
+  wrong, malformed, absent); the unsealing itself is not tested on a real
+  Windows installation yet.
+- Clearer error when the sensor is paired with another key.
 
 ### Fixed (found by the tests, sanitizers)
 
