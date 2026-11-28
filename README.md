@@ -24,6 +24,7 @@ works with `fprintd` like any supported reader: lock screen, `sudo`, polkit
 - [Updating and uninstalling](#updating-and-uninstalling)
 - [Troubleshooting](#troubleshooting)
 - [How it works](#how-it-works)
+- [Source code](#source-code)
 - [Credits and license](#credits-and-license)
 
 ## What to expect
@@ -244,6 +245,49 @@ chains of overlapping templates, and cautious template learning.
 
 The full description, all the thresholds and how to tune or replay captures
 offline are in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+
+## Source code
+
+The driver is a set of changes to libfprint. Both forms are in this
+repository:
+
+- **[`src/`](src)**: the complete, final version of every libfprint file this
+  project adds or changes, at the same path as in libfprint. This is the
+  place to read or modify the code. The main files:
+
+  | File | Role |
+  |---|---|
+  | [`src/libfprint/drivers/goodixtls/goodix53xd.c`](src/libfprint/drivers/goodixtls/goodix53xd.c) | the 538d driver: configuration, capture, finger detection, suspend |
+  | [`src/libfprint/drivers/goodixtls/goodix.c`](src/libfprint/drivers/goodixtls/goodix.c), [`goodixtls.c`](src/libfprint/drivers/goodixtls/goodixtls.c) | USB protocol and TLS channel (from goodix-fp-linux-dev) |
+  | [`src/libfprint/sigfm/sigfm.cpp`](src/libfprint/sigfm/sigfm.cpp) | preprocessing and matcher |
+  | [`src/libfprint/fpi-print.c`](src/libfprint/fpi-print.c) | decision rule and template learning |
+  | [`src/libfprint/fpi-image-device.c`](src/libfprint/fpi-image-device.c) | enrollment duplicate check |
+  | [`src/libfprint/sigfm/replay53xd.cpp`](src/libfprint/sigfm/replay53xd.cpp) | offline replay tool |
+
+- **[`patches/0001-goodixtls53xd-538d.patch`](patches/0001-goodixtls53xd-538d.patch)**:
+  the same changes as a single patch against the libfprint branch it is
+  based on (`goodix-fp-linux-dev/libfprint`, branch `0x00002a/libfprint-sigfm`,
+  commit `7ebe0c8`). `install.sh` downloads that branch and applies it.
+
+After editing files in `src/`, regenerate the patch and check that both
+agree:
+
+```bash
+tools/make-patch.sh           # rebuild the patch from src/
+tools/make-patch.sh --check   # verify patch == src/
+```
+
+Repository layout:
+
+```
+install.sh                  build / install / uninstall / status
+src/                        driver source (libfprint files, final version)
+patches/                    the same, as one patch for install.sh
+pam/                        PAM examples (KDE lock screen, SDDM)
+docs/                       firmware, PAM, how it works
+tools/fp-report.sh          success rate from the fprintd log
+tools/make-patch.sh         regenerate / check the patch from src/
+```
 
 ## Credits and license
 
