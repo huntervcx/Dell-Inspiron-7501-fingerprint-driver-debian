@@ -29,15 +29,20 @@ works with `fprintd` like any supported reader: lock screen, `sudo`, polkit
 
 ## What to expect
 
-Measured during real use on the test laptop:
+Measured during real use on the test laptop (a single unit, so treat these
+figures as indicative):
 
 | | |
 |---|---|
-| Unlocks accepted on the 1st touch | about 60 % |
-| Accepted on the 2nd touch | about 35 % |
+| Unlocks accepted on the 1st touch | about 98 % (about 100 attempts) |
 | Touch to decision | about 0.9 s |
 | Other finger of the same person | 0 accepted out of 10 (worst score 902, threshold 970) |
 | Suspend / resume with a locked screen | works |
+
+These figures come from a single unit. About 100 attempts is a small
+sample: 98 out of 100 is consistent with a true first-touch rate anywhere
+from roughly 93 % to 99.5 %, and 10 attempts with another finger are not
+enough to state a false-accept rate. Treat them as indicative.
 
 The sensor is tiny (3.4 x 4.2 mm), so it only ever sees a small patch of the
 finger. Recognition improves during the first days: very confident matches
