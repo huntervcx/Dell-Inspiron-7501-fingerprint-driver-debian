@@ -1,0 +1,4 @@
+# GitHub language statistics
+*.h       linguist-language=C
+*.hpp     linguist-language=C++
+patches/* linguist-generated=true
