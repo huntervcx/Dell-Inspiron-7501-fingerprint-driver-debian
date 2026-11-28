@@ -1,0 +1,8 @@
+#%PAM-1.0
+# Plasma 6 lock screen (kscreenlocker) fingerprint service.
+# The greeter runs two PAM conversations in parallel: "kde" (password) and
+# "kde-fingerprint" (this one). Touching the sensor unlocks directly, typing
+# the password still works. timeout=-1 keeps the sensor listening for as
+# long as the screen is locked (the default gives up after 30 s).
+auth    required    pam_fprintd.so timeout=-1
+account required    pam_permit.so
