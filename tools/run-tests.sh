@@ -15,7 +15,7 @@ export TREE=${TREE:-$PWD/build/libfprint}
 run() {
     local name=$1; shift
     local dir=$TREE/builddir-$name
-    [ -d "$TREE/.git" ] || ./install.sh build >/dev/null
+    ./install.sh build >/dev/null   # (re)applies the patch if it changed
     if [ ! -d "$dir" ]; then
         meson setup "$dir" "$TREE" -Ddrivers=goodixtls53xd -Ddoc=false \
             -Dgtk-examples=false -Dintrospection=false "$@"
