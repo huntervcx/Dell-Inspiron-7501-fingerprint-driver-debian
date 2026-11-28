@@ -194,6 +194,8 @@ sensor):
 
 Then undo the PAM changes you made (see [docs/PAM.md](docs/PAM.md#undo)).
 
+What changed in each update is listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## Troubleshooting
 
 Look at the service log first:
@@ -219,6 +221,7 @@ sudo systemctl restart fprintd
 | `sensor covered during calibration` | Something touched the sensor when it started. Keep it clear for a second and try again. |
 | Enrollment or unlock stops responding | Should not happen; the driver restarts its scan after an error. Run `sudo systemctl restart fprintd` and please report it with the debug log. |
 | Often refused | Re-enroll with natural touches covering a bit more of the finger; recognition also gets better over the first days of use. |
+| Fingerprint option missing on the lock screen after the screen stayed locked a few minutes (log: `Device disabled to prevent overheating`) | Fixed on 2026-11-28 (see [CHANGELOG.md](CHANGELOG.md)): update as described in [Updating and uninstalling](#updating-and-uninstalling). |
 | Fingerprint option missing on the KDE lock screen after resume | Report it with the debug log (suspend/resume is handled and was tested with the lid closed). |
 
 ## Reporting problems
@@ -287,6 +290,7 @@ pam/                        PAM examples (KDE lock screen, SDDM)
 docs/                       firmware, PAM, how it works
 tools/fp-report.sh          success rate from the fprintd log
 tools/make-patch.sh         regenerate / check the patch from src/
+CHANGELOG.md                what changed in each update
 ```
 
 ## Credits and license

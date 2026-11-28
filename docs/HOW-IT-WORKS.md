@@ -39,6 +39,18 @@ whole activation runs again (reset, TLS, configuration, fresh base) and a
 pending verification continues, so lock screens keep their fingerprint
 option after the lid is opened.
 
+Long waits (no thermal throttling): libfprint assumes by default that a
+sensor heats up when it stays active, and after 3 minutes of continuous
+waiting it cancels the operation with "Device disabled to prevent
+overheating". A lock screen that keeps the sensor listening (the
+`timeout=-1` of `pam/kde-fingerprint`) then drops the fingerprint option,
+and only the password is left when you come back. This sensor waits in
+hardware finger detection with no image traffic and does not heat up, so
+the driver turns this model off (`temp_hot_seconds = -1` in
+`fpi_device_goodixtls53xd_class_init()`), like libfprint's synaptics,
+fpcmoc and elanmoc drivers. A wait can now last as long as the screen stays
+locked (tested well beyond 3 minutes).
+
 ## Preprocessing
 
 Gaussian band-pass (0.8 / 3.0 px), local contrast normalisation, Gabor
