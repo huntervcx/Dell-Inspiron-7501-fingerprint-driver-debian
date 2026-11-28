@@ -1,0 +1,28 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: libfprint
+Source: https://github.com/goodix-fp-linux-dev/libfprint
+Comment: libfprint (branch 0x00002a/libfprint-sigfm of the goodix-fp-linux-dev
+ fork) with the goodixtls53xd driver and matcher of
+ https://github.com/huntervcx/Dell-Inspiron-7501-fingerprint-driver-debian
+ applied. The complete per-file copyright notices are in the source files.
+
+Files: *
+Copyright: 2007-2008 Daniel Drake <dsd@gentoo.org>
+           libfprint authors and contributors
+           goodix-fp-linux-dev contributors
+           goodix-538d-linux contributors
+License: LGPL-2.1+
+
+License: LGPL-2.1+
+ This library is free software; you can redistribute it and/or
+ modify it under the terms of the GNU Lesser General Public
+ License as published by the Free Software Foundation; either
+ version 2.1 of the License, or (at your option) any later version.
+ .
+ This library is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ Lesser General Public License for more details.
+ .
+ On Debian systems, the complete text of the GNU Lesser General Public
+ License version 2.1 can be found in /usr/share/common-licenses/LGPL-2.1.

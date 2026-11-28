@@ -120,6 +120,21 @@ Check the result:
 All three lines should start with `[ok]`: sensor present, library
 installed, fprintd uses it.
 
+### Install from a package (new, experimental)
+
+Instead of building, you can install a `.deb` built by GitHub Actions for
+Debian 13, Debian 12 or Ubuntu 24.04 (only the Debian 13 build has been
+checked by the author):
+
+```bash
+sudo apt install ./libfprint-2-2_<version>_amd64.deb fprintd libpam-fprintd
+```
+
+It replaces your distribution's `libfprint-2-2` and supports only this
+sensor. Download it from the Releases page, see
+[docs/PACKAGING.md](docs/PACKAGING.md) for the details, the version number
+and how to go back. The source build above remains the reference method.
+
 ## Step 4: enroll a finger
 
 ```bash
@@ -287,7 +302,9 @@ install.sh                  build / install / uninstall / status
 src/                        driver source (libfprint files, final version)
 patches/                    the same, as one patch for install.sh
 pam/                        PAM examples (KDE lock screen, SDDM)
-docs/                       firmware, PAM, how it works
+docs/                       firmware, PAM, how it works, Debian package
+packaging/debian/           Debian package build (script + debian/ files)
+.github/workflows/          CI: patch check and .deb builds
 tools/fp-report.sh          success rate from the fprintd log
 tools/make-patch.sh         regenerate / check the patch from src/
 CHANGELOG.md                what changed in each update
