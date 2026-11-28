@@ -95,8 +95,8 @@ report them here. More details: [docs/FIRMWARE.md](docs/FIRMWARE.md).
 ## Step 3: build and install the driver
 
 ```bash
-git clone https://github.com/huntervcx/inspiron7501-fingerprint-debian.git
-cd inspiron7501-fingerprint-debian
+git clone https://github.com/huntervcx/Dell-Inspiron-7501-fingerprint-driver-debian.git
+cd Dell-Inspiron-7501-fingerprint-driver-debian
 ./install.sh
 ```
 
