@@ -27,12 +27,15 @@ deps() {
     if ! command -v apt-get >/dev/null; then
         cat <<'EOF'
 Not a Debian/Ubuntu system: install the equivalents of
-  meson ninja gcc g++ git glib2 libgusb libgudev pixman nss cairo openssl
+  meson ninja gcc g++ git glib2 libgusb libgudev udev(udev.pc) pixman nss cairo openssl
   opencv (core, imgproc) gobject-introspection fprintd pam_fprintd
 EOF
         return
     fi
-    sudo apt-get install -y --no-install-recommends build-essential meson ninja-build git \
+    # udev.pc (needed by meson): systemd-dev, or udev on older releases.
+    local udevpc=udev
+    if apt-cache show systemd-dev >/dev/null 2>&1; then udevpc=systemd-dev; fi
+    sudo apt-get install -y --no-install-recommends "$udevpc" build-essential meson ninja-build git \
         pkg-config libglib2.0-dev libgusb-dev libgudev-1.0-dev libpixman-1-dev libnss3-dev \
         libcairo2-dev libssl-dev libopencv-dev fprintd libpam-fprintd
 }
