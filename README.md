@@ -54,8 +54,7 @@ Please read these points; they are the honest limits of this project.
 - **Convenience, not high security.** The key written by the flashing tool
   is a public value and recognition runs on the computer. Someone with
   physical access could in principle read or inject USB traffic. Keep a
-  strong password and keep using it for anything sensitive. The test with a
-  *different person's* finger has not been done yet.
+  strong password and keep using it for anything sensitive.
 - This is a fork of an experimental libfprint branch, not upstream libfprint.
   It installs into `/usr/local`, where it takes precedence over your
   distribution's libfprint. `./install.sh uninstall` reverts that.
@@ -256,4 +255,4 @@ Licensed under the **GNU LGPL 2.1 or later**, like libfprint (see
 [LICENSE](LICENSE)).
 
 This project is not affiliated with Goodix or Dell. It contains no vendor
-code or binaries; the vendor driver was studied only for interoperability.
+code or binaries.
