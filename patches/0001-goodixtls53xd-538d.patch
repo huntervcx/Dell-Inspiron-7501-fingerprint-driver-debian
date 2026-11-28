@@ -1,6 +1,6 @@
-From b1b9e79518cf51c5f6013605b391cfdf6abe27ab Mon Sep 17 00:00:00 2001
+From 4e949d737fb0d4f85f17113aad4f6e9e26c5fb74 Mon Sep 17 00:00:00 2001
 From: Arthur Perrot <21230048+huntervcx@users.noreply.github.com>
-Date: Sat, 28 Nov 2026 00:15:14 -0500
+Date: Sat, 28 Nov 2026 00:24:55 -0500
 Subject: [PATCH] goodixtls53xd: driver for Goodix 27c6:538d (Dell Inspiron
  7501)
 
@@ -12,7 +12,7 @@ Based on the goodixtls work of goodix-fp-linux-dev.
 ---
  libfprint/drivers/goodixtls/goodix.c       | 1335 +++++++++++++++++++
  libfprint/drivers/goodixtls/goodix.h       |  254 ++++
- libfprint/drivers/goodixtls/goodix53xd.c   | 1400 ++++++++++++++++++++
+ libfprint/drivers/goodixtls/goodix53xd.c   | 1406 ++++++++++++++++++++
  libfprint/drivers/goodixtls/goodix53xd.h   |   71 +
  libfprint/drivers/goodixtls/goodix_proto.c |  123 ++
  libfprint/drivers/goodixtls/goodix_proto.h |  148 +++
@@ -31,7 +31,7 @@ Based on the goodixtls work of goodix-fp-linux-dev.
  libfprint/sigfm/sigfm.cpp                  |  791 +++++++++--
  libfprint/sigfm/sigfm.h                    |   62 +
  meson.build                                |   14 +
- 21 files changed, 4731 insertions(+), 135 deletions(-)
+ 21 files changed, 4737 insertions(+), 135 deletions(-)
  create mode 100644 libfprint/drivers/goodixtls/goodix.c
  create mode 100644 libfprint/drivers/goodixtls/goodix.h
  create mode 100644 libfprint/drivers/goodixtls/goodix53xd.c
@@ -1645,10 +1645,10 @@ index 0000000..bd2e5e9
 +// ---- TLS SECTION END ----
 diff --git a/libfprint/drivers/goodixtls/goodix53xd.c b/libfprint/drivers/goodixtls/goodix53xd.c
 new file mode 100644
-index 0000000..89ca077
+index 0000000..41313b5
 --- /dev/null
 +++ b/libfprint/drivers/goodixtls/goodix53xd.c
-@@ -0,0 +1,1400 @@
+@@ -0,0 +1,1406 @@
 +// Goodix Tls driver for libfprint
 +
 +// Copyright (C) 2021 Alexander Meiler <alex.meiler@protonmail.com>
@@ -3031,6 +3031,12 @@ index 0000000..89ca077
 +  dev_class->scan_type = FP_SCAN_TYPE_PRESS;
 +  /* 15 touches for coverage; template learning then adds safe poses. */
 +  dev_class->nr_enroll_stages = 15;
++  /* No thermal throttling: while waiting the sensor sits in hardware finger
++   * detection (FDT) with no image traffic, so it does not heat up. With the
++   * default model libfprint cancels any wait longer than 3 minutes ("Device
++   * disabled to prevent overheating") and lock screens that keep the sensor
++   * listening (timeout=-1) lose the fingerprint option. */
++  dev_class->temp_hot_seconds = -1;
 +
 +  img_dev_class->algorithm = FPI_DEVICE_ALGO_SIGFM;
 +  /* Score = elastic index x1000. The actual accept rule (>= 970, or 3

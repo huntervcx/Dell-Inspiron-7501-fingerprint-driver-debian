@@ -1380,6 +1380,12 @@ static void fpi_device_goodixtls53xd_class_init(
   dev_class->scan_type = FP_SCAN_TYPE_PRESS;
   /* 15 touches for coverage; template learning then adds safe poses. */
   dev_class->nr_enroll_stages = 15;
+  /* No thermal throttling: while waiting the sensor sits in hardware finger
+   * detection (FDT) with no image traffic, so it does not heat up. With the
+   * default model libfprint cancels any wait longer than 3 minutes ("Device
+   * disabled to prevent overheating") and lock screens that keep the sensor
+   * listening (timeout=-1) lose the fingerprint option. */
+  dev_class->temp_hot_seconds = -1;
 
   img_dev_class->algorithm = FPI_DEVICE_ALGO_SIGFM;
   /* Score = elastic index x1000. The actual accept rule (>= 970, or 3
