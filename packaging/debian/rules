@@ -1,0 +1,37 @@
+#!/usr/bin/make -f
+# Upstream is libfprint (goodix-fp-linux-dev fork) + patches/*.patch of this
+# repository; packaging/debian/build.sh assembles the tree and copies this
+# directory into it as debian/.
+
+%:
+	dh $@
+
+# Only the 538d driver. The udev paths are given explicitly because the
+# rules/hwdb are otherwise not installed with a single driver; the paths match
+# Debian's libfprint-2-2.
+override_dh_auto_configure:
+	dh_auto_configure -- \
+		-Ddrivers=goodixtls53xd \
+		-Ddoc=false \
+		-Dgtk-examples=false \
+		-Dintrospection=false \
+		-Dudev_rules=enabled \
+		-Dudev_rules_dir=/usr/lib/udev/rules.d \
+		-Dudev_hwdb=enabled \
+		-Dudev_hwdb_dir=/usr/lib/udev/hwdb.d
+
+# Install into debian/tmp so that libfprint-2-2.install / not-installed pick
+# what is shipped.
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/tmp
+
+# The test suite needs hardware/virtual devices of drivers that are not built.
+override_dh_auto_test:
+
+# Runtime library only.
+override_dh_missing:
+	dh_missing --fail-missing
+
+# No -dbgsym package: keep the artifacts to the single .deb.
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym

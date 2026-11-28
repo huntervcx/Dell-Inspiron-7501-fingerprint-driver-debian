@@ -17,6 +17,10 @@
   wrong, malformed, absent); the unsealing itself is not tested on a real
   Windows installation yet.
 - Clearer error when the sensor is paired with another key.
+- **Debian package (experimental).** `packaging/debian/build.sh` builds a
+  `libfprint-2-2` package with the driver; a GitHub Actions workflow builds
+  it for Debian 13, Debian 12 and Ubuntu 24.04 and attaches it to releases.
+  See [docs/PACKAGING.md](docs/PACKAGING.md).
 
 ### Fixed (found by the tests, sanitizers)
 

@@ -1,0 +1,36 @@
+Source: libfprint-2-2
+Section: libs
+Priority: optional
+Maintainer: goodix-538d-linux contributors <noreply@users.noreply.github.com>
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Build-Depends:
+ debhelper-compat (= 13),
+ libcairo2-dev,
+ libglib2.0-dev,
+ libgudev-1.0-dev,
+ libgusb-dev,
+ libnss3-dev,
+ libopencv-dev,
+ libpixman-1-dev,
+ libssl-dev,
+ libudev-dev,
+ meson,
+ pkgconf | pkg-config,
+Homepage: https://github.com/huntervcx/Dell-Inspiron-7501-fingerprint-driver-debian
+
+Package: libfprint-2-2
+Architecture: any
+Multi-Arch: same
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: libfprint with the Goodix 27c6:538d driver (Dell Inspiron 7501)
+ Unofficial build of the goodix-fp-linux-dev libfprint fork plus the
+ goodixtls53xd driver for the Goodix 27c6:538d fingerprint sensor.
+ .
+ This package replaces the distribution's libfprint-2-2, so that fprintd
+ uses it. Only the 538d driver is compiled in: other fingerprint readers
+ are not supported while this package is installed. The sensor firmware
+ must be flashed once, see the project documentation.
+ .
+ This is an experimental build, not an official Debian package. The
+ development files and the GObject introspection data are not included.
