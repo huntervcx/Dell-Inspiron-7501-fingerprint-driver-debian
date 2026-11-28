@@ -1,6 +1,6 @@
-From 4e949d737fb0d4f85f17113aad4f6e9e26c5fb74 Mon Sep 17 00:00:00 2001
+From 16168df900bec08fba84e8b976656cb564d74afc Mon Sep 17 00:00:00 2001
 From: Arthur Perrot <21230048+huntervcx@users.noreply.github.com>
-Date: Sat, 28 Nov 2026 00:24:55 -0500
+Date: Sat, 28 Nov 2026 01:27:43 -0500
 Subject: [PATCH] goodixtls53xd: driver for Goodix 27c6:538d (Dell Inspiron
  7501)
 
@@ -10,28 +10,33 @@ to the 64x80 sensor, with conservative template learning.
 
 Based on the goodixtls work of goodix-fp-linux-dev.
 ---
- libfprint/drivers/goodixtls/goodix.c       | 1335 +++++++++++++++++++
+ libfprint/drivers/goodixtls/goodix.c       | 1349 +++++++++++++++++++
  libfprint/drivers/goodixtls/goodix.h       |  254 ++++
  libfprint/drivers/goodixtls/goodix53xd.c   | 1406 ++++++++++++++++++++
  libfprint/drivers/goodixtls/goodix53xd.h   |   71 +
- libfprint/drivers/goodixtls/goodix_proto.c |  123 ++
+ libfprint/drivers/goodixtls/goodix_proto.c |  131 ++
  libfprint/drivers/goodixtls/goodix_proto.h |  148 +++
  libfprint/drivers/goodixtls/goodixtls.c    |  183 +++
  libfprint/drivers/goodixtls/goodixtls.h    |   90 ++
  libfprint/fp-image-device-private.h        |    4 +
  libfprint/fp-image-device.c                |    1 +
  libfprint/fpi-image-device.c               |   22 +
- libfprint/fpi-print.c                      |  195 ++-
- libfprint/fpi-print.h                      |    1 +
+ libfprint/fpi-print.c                      |  233 +++-
+ libfprint/fpi-print.h                      |    3 +
  libfprint/fprint-list-udev-hwdb.c          |    1 -
  libfprint/meson.build                      |    4 +
  libfprint/sigfm/img-info.hpp               |   10 +-
  libfprint/sigfm/meson.build                |   11 +-
  libfprint/sigfm/replay53xd.cpp             |  146 ++
- libfprint/sigfm/sigfm.cpp                  |  791 +++++++++--
+ libfprint/sigfm/sigfm.cpp                  |  811 +++++++++--
  libfprint/sigfm/sigfm.h                    |   62 +
- meson.build                                |   14 +
- 21 files changed, 4737 insertions(+), 135 deletions(-)
+ meson.build                                |   17 +
+ tests/goodix53xd/meson.build               |   27 +
+ tests/goodix53xd/test-goodix-proto.c       |  462 +++++++
+ tests/goodix53xd/test-goodix53xd.c         |  651 +++++++++
+ tests/goodix53xd/test-sigfm-decision.c     |  139 ++
+ tests/goodix53xd/test-sigfm.cpp            |  443 ++++++
+ 26 files changed, 6538 insertions(+), 141 deletions(-)
  create mode 100644 libfprint/drivers/goodixtls/goodix.c
  create mode 100644 libfprint/drivers/goodixtls/goodix.h
  create mode 100644 libfprint/drivers/goodixtls/goodix53xd.c
@@ -41,13 +46,18 @@ Based on the goodixtls work of goodix-fp-linux-dev.
  create mode 100644 libfprint/drivers/goodixtls/goodixtls.c
  create mode 100644 libfprint/drivers/goodixtls/goodixtls.h
  create mode 100644 libfprint/sigfm/replay53xd.cpp
+ create mode 100644 tests/goodix53xd/meson.build
+ create mode 100644 tests/goodix53xd/test-goodix-proto.c
+ create mode 100644 tests/goodix53xd/test-goodix53xd.c
+ create mode 100644 tests/goodix53xd/test-sigfm-decision.c
+ create mode 100644 tests/goodix53xd/test-sigfm.cpp
 
 diff --git a/libfprint/drivers/goodixtls/goodix.c b/libfprint/drivers/goodixtls/goodix.c
 new file mode 100644
-index 0000000..45534a9
+index 0000000..686ac86
 --- /dev/null
 +++ b/libfprint/drivers/goodixtls/goodix.c
-@@ -0,0 +1,1335 @@
+@@ -0,0 +1,1349 @@
 +// Goodix Tls driver for libfprint
 +
 +// Copyright (C) 2021 Alexander Meiler <alex.meiler@protonmail.com>
@@ -193,7 +203,7 @@ index 0000000..45534a9
 +  }
 +
 +  callback(dev, data[0] == 0x00 ? FALSE : TRUE,
-+           GUINT16_FROM_LE(*(guint16 *)(data + sizeof(guint8))),  // TODO
++           (guint16) (data[1] | data[2] << 8),  /* LE, no unaligned load */
 +           cb_info->user_data, NULL);
 +}
 +
@@ -229,8 +239,10 @@ index 0000000..45534a9
 +  }
 +  
 +  GoodixPresetPskResponse* response = (GoodixPresetPskResponse*) (data + sizeof(guint8));
-+  psk_len = response->length;
-+  if (length < psk_len + sizeof(guint8) + sizeof(GoodixPresetPskResponse)) {
++  psk_len = GUINT32_FROM_LE(response->length);
++  /* length >= 13 here; compare without adding to the device-supplied
++   * psk_len, which would wrap in 32 bits. */
++  if (psk_len > (guint32) length - sizeof(guint8) - sizeof(GoodixPresetPskResponse)) {
 +    g_set_error(&error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
 +                "Invalid preset PSK read reply length: %d", length);
 +    callback(dev, FALSE, 0x00000000, NULL, 0, cb_info->user_data, error);
@@ -344,6 +356,11 @@ index 0000000..45534a9
 +      return;
 +  }
 +
++  /* Not enforced: whether every device reply carries a correct checksum
++   * (or the 0x88 "null" one) was not verified, so only log it. */
++  if (!valid_checksum && !valid_null_checksum)
++    fp_dbg("Protocol message 0x%02x: bad checksum", cmd);
++
 +  if (cmd == GOODIX_CMD_ACK) {
 +      fp_dbg("got ack");
 +      goodix_receive_ack(dev, payload, payload_len, NULL, NULL);
@@ -385,6 +402,9 @@ index 0000000..45534a9
 +      return;
 +  }
 +
++  if (!valid_checksum)
++    fp_dbg("Pack 0x%02x: bad header checksum (accepted)", flags);
++
 +  switch (flags) {
 +    case GOODIX_FLAGS_MSG_PROTOCOL:
 +        fp_dbg("Got protocol msg");
@@ -402,6 +422,10 @@ index 0000000..45534a9
 +    case GOODIX_FLAGS_TLS_DATA:
 +        fp_dbg("Got TLS data msg");
 +        // GOODIX 52xd: Remove first 9 to get valid TLS content
++        if (payload_len < 9) {
++            fp_warn("TLS data message too short: %u bytes", payload_len);
++            break;
++        }
 +        goodix_receive_done(dev, payload+9, payload_len-9, NULL);
 +        break;
 +
@@ -3134,10 +3158,10 @@ index 0000000..24bbead
 +};
 diff --git a/libfprint/drivers/goodixtls/goodix_proto.c b/libfprint/drivers/goodixtls/goodix_proto.c
 new file mode 100644
-index 0000000..1b2aafa
+index 0000000..2f9dac6
 --- /dev/null
 +++ b/libfprint/drivers/goodixtls/goodix_proto.c
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,131 @@
 +// Goodix Tls driver for libfprint
 +
 +// Copyright (C) 2021 Alexander Meiler <alex.meiler@protonmail.com>
@@ -3187,7 +3211,8 @@ index 0000000..1b2aafa
 +  pack->length = GUINT16_TO_LE(payload_len);
 +  (*data)[sizeof(GoodixPack)] = goodix_calc_checksum(*data, sizeof(GoodixPack));
 +
-+  memcpy(*data + sizeof(GoodixPack) + sizeof(guint8), payload, payload_len);
++  if (payload_len)  /* memcpy(NULL, 0) is undefined */
++    memcpy(*data + sizeof(GoodixPack) + sizeof(guint8), payload, payload_len);
 +}
 +
 +void goodix_encode_protocol(guint8 cmd, guint8 *payload, guint16 payload_len,
@@ -3206,7 +3231,8 @@ index 0000000..1b2aafa
 +  protocol->cmd = cmd;
 +  protocol->length = GUINT16_TO_LE(payload_len + sizeof(guint8));
 +
-+  memcpy(*data + sizeof(GoodixProtocol), payload, payload_len);
++  if (payload_len)  /* memcpy(NULL, 0) is undefined */
++    memcpy(*data + sizeof(GoodixProtocol), payload, payload_len);
 +
 +  if (calc_checksum)
 +    (*data)[sizeof(GoodixProtocol) + payload_len] =
@@ -3246,6 +3272,10 @@ index 0000000..1b2aafa
 +
 +  if (data_len < sizeof(GoodixProtocol) + sizeof(guint8)) return FALSE;
 +
++  /* The length field counts the checksum byte: 0 is invalid (and would
++   * wrap to 65535 below). */
++  if (GUINT16_FROM_LE(protocol->length) < sizeof(guint8)) return FALSE;
++
 +  length = GUINT16_FROM_LE(protocol->length) - sizeof(guint8);
 +
 +  if (data_len < length + sizeof(GoodixProtocol) + sizeof(guint8)) return FALSE;
@@ -3253,8 +3283,10 @@ index 0000000..1b2aafa
 +  *cmd = protocol->cmd;
 +  *payload = g_memdup(data + sizeof(GoodixProtocol), length);
 +  *payload_len = length;
++  /* The sum is a byte: compare as a byte (as an int, 0xaa - sum is negative
++   * whenever sum > 0xaa and never equals the checksum byte). */
 +  *valid_checksum =
-+      0xaa - goodix_calc_checksum(data, sizeof(GoodixProtocol) + length) ==
++      (guint8) (0xaa - goodix_calc_checksum(data, sizeof(GoodixProtocol) + length)) ==
 +      data[sizeof(GoodixProtocol) + length];
 +  *valid_null_checksum =
 +      GOODIX_NULL_CHECKSUM == data[sizeof(GoodixProtocol) + length];
@@ -3765,7 +3797,7 @@ index b59c8bc..640f656 100644
  
        fpi_device_enroll_progress (device, priv->enroll_stage,
 diff --git a/libfprint/fpi-print.c b/libfprint/fpi-print.c
-index 5db51fe..2352122 100644
+index 5db51fe..eccbd7c 100644
 --- a/libfprint/fpi-print.c
 +++ b/libfprint/fpi-print.c
 @@ -27,6 +27,8 @@
@@ -3870,7 +3902,7 @@ index 5db51fe..2352122 100644
  /**
   * fpi_print_sigfm_match:
   * @template: A #FpPrint containing one or more prints
-@@ -282,6 +370,43 @@ fpi_print_bz3_match (FpPrint *template, FpPrint *print, gint score_threshold, GE
+@@ -282,6 +370,106 @@ fpi_print_bz3_match (FpPrint *template, FpPrint *print, gint score_threshold, GE
   *
   * Returns: Whether the prints match, @error will be set if #FPI_MATCH_ERROR is returned
   */
@@ -3911,13 +3943,22 @@ index 5db51fe..2352122 100644
 +  return best;
 +}
 +
- FpiMatchResult
- fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
-                      gint score_threshold, GError ** error)
-@@ -294,21 +419,77 @@ fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
-         template->type);
-       return FPI_MATCH_ERROR;
-     }
++/**
++ * fpi_print_sigfm_decide:
++ * @scores: scores of the probe against the enrolled templates, then against
++ *   the learned poses
++ * @n: total number of scores
++ * @enrolled: how many of them are enrolled templates (the first ones)
++ * @learn: (out): whether the probe should be stored as a learned pose
++ *
++ * The decision rule of fpi_print_sigfm_match(), free of any I/O so that it
++ * can be tested: see the comments there. Returns #FPI_MATCH_ERROR if an
++ * enrolled template could not be scored (negative score).
++ */
++FpiMatchResult
++fpi_print_sigfm_decide (const gint *scores, guint n, guint enrolled,
++                        gboolean *learn)
++{
 +  /* Two-criteria decision:
 +   *   - a genuine finger matches a CHAIN of overlapping templates: 3 or more
 +   *     templates >= 900, or one near-perfect match >= 970 when only one
@@ -3932,6 +3973,45 @@ index 5db51fe..2352122 100644
 +  const gint chain_score = 900;
 +  const gint chain_count = 3;
 +
++  gint best = 0;          /* enrolled only: anchors learning */
++  gint chained = 0;
++  gint all_best = 0;      /* enrolled + learned: used for the decision */
++  gint all_chained = 0;
++
++  *learn = FALSE;
++  for (guint i = 0; i < n; i++)
++    {
++      if (i < enrolled && scores[i] < 0)
++        return FPI_MATCH_ERROR;
++      fp_dbg ("sigfm %s %d", i < enrolled ? "score" : "learned score",
++              scores[i]);
++      all_best = MAX (all_best, scores[i]);
++      all_chained += scores[i] >= chain_score;
++      if (i < enrolled)
++        {
++          best = all_best;
++          chained = all_chained;
++        }
++    }
++  fp_dbg ("sigfm decision: best=%d chained=%d (rule: >=%d or %d x >=%d)",
++          best, chained, strict_single, chain_count, chain_score);
++  fp_dbg ("sigfm decision with %u learned: best=%d chained=%d",
++          n > enrolled ? n - enrolled : 0, all_best, all_chained);
++
++  if (best >= LEARN_BEST && chained >= LEARN_CHAIN && all_best < LEARN_DUPLICATE)
++    *learn = TRUE;
++
++  if (all_best >= strict_single || all_chained >= chain_count)
++    return FPI_MATCH_SUCCESS;
++  return FPI_MATCH_FAIL;
++}
++
+ FpiMatchResult
+ fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
+                      gint score_threshold, GError ** error)
+@@ -295,21 +483,40 @@ fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
+       return FPI_MATCH_ERROR;
+     }
    SigfmImgInfo * against = g_ptr_array_index (print->prints, 0);
 -  for (int i = 0; i != template->prints->len; ++i)
 +  const guint enrolled = template->prints->len;
@@ -3943,71 +4023,57 @@ index 5db51fe..2352122 100644
 +  for (guint i = 0; i < enrolled; i++)
 +    g_ptr_array_add (infos, g_ptr_array_index (template->prints, i));
 +  for (guint i = 0; i < learned->len; i++)
-+    {
+     {
+-      SigfmImgInfo * pinfo = g_ptr_array_index (template->prints, i);
+-      int score = sigfm_match_score (pinfo, against);
+-      if (score < 0)
+-        {
+-          *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
+-                                             "error in sigfm_match_score");
+-          return FPI_MATCH_ERROR;
+-        }
+-      fp_dbg ("sigfm score %d/%d", score, score_threshold);
+-      if (score >= score_threshold)
+-        return FPI_MATCH_SUCCESS;
 +      gsize len = 0;
 +      const unsigned char *raw = g_bytes_get_data (g_ptr_array_index (learned, i), &len);
 +      SigfmImgInfo *info = sigfm_deserialize_binary (raw, len);
 +      if (info)
 +        g_ptr_array_add (infos, info);
-+    }
+     }
+-  return FPI_MATCH_FAIL;
 +
 +  g_autofree int *scores = g_new0 (int, infos->len);
 +  sigfm_match_many ((SigfmImgInfo **) infos->pdata, infos->len, against, scores);
 +  for (guint i = enrolled; i < infos->len; i++)
 +    sigfm_free_info (g_ptr_array_index (infos, i));
 +
-+  gint best = 0;          /* enrolled only: anchors learning */
-+  gint chained = 0;
-+  gint all_best = 0;      /* enrolled + learned: used for the decision */
-+  gint all_chained = 0;
-+  for (guint i = 0; i < infos->len; i++)
-     {
--      SigfmImgInfo * pinfo = g_ptr_array_index (template->prints, i);
--      int score = sigfm_match_score (pinfo, against);
--      if (score < 0)
-+      if (i < enrolled && scores[i] < 0)
-         {
-           *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
-                                              "error in sigfm_match_score");
-           return FPI_MATCH_ERROR;
-         }
--      fp_dbg ("sigfm score %d/%d", score, score_threshold);
--      if (score >= score_threshold)
--        return FPI_MATCH_SUCCESS;
-+      fp_dbg ("sigfm %s %d/%d", i < enrolled ? "score" : "learned score",
-+              scores[i], score_threshold);
-+      all_best = MAX (all_best, scores[i]);
-+      all_chained += scores[i] >= chain_score;
-+      if (i < enrolled)
-+        {
-+          best = all_best;
-+          chained = all_chained;
-+        }
-     }
-+  fp_dbg ("sigfm decision: best=%d chained=%d (rule: >=%d or %d x >=%d)",
-+          best, chained, strict_single, chain_count, chain_score);
-+  fp_dbg ("sigfm decision with %u learned: best=%d chained=%d",
-+          learned->len, all_best, all_chained);
-+
-+  if (best >= LEARN_BEST && chained >= LEARN_CHAIN && all_best < LEARN_DUPLICATE)
++  gboolean learn = FALSE;
++  FpiMatchResult result = fpi_print_sigfm_decide (scores, infos->len, enrolled,
++                                                  &learn);
++  if (result == FPI_MATCH_ERROR)
++    {
++      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
++                                         "error in sigfm_match_score");
++      return FPI_MATCH_ERROR;
++    }
++  if (learn)
 +    learned_add (path, learned, against);
-+
-+  best = all_best;
-+  chained = all_chained;
-+  if (best >= strict_single || chained >= chain_count)
-+    return FPI_MATCH_SUCCESS;
-   return FPI_MATCH_FAIL;
++  return result;
  }
  
+ /**
 diff --git a/libfprint/fpi-print.h b/libfprint/fpi-print.h
-index 7d9bfe0..5ffcf7e 100644
+index 7d9bfe0..8068af5 100644
 --- a/libfprint/fpi-print.h
 +++ b/libfprint/fpi-print.h
-@@ -51,6 +51,7 @@ FpiMatchResult fpi_print_bz3_match (FpPrint *temp,
+@@ -51,6 +51,9 @@ FpiMatchResult fpi_print_bz3_match (FpPrint *temp,
  
  FpiMatchResult fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
                                      gint score_threshold, GError * *error);
 +gint fpi_print_sigfm_best_score (FpPrint * template, FpPrint * print);
++FpiMatchResult fpi_print_sigfm_decide (const gint *scores, guint n,
++                                       guint enrolled, gboolean *learn);
  
  /* Helpers to encode metadata into user ID strings. */
  gchar * fpi_print_generate_user_id (FpPrint * print);
@@ -4240,10 +4306,10 @@ index 0000000..8ac1505
 +    return 0;
 +}
 diff --git a/libfprint/sigfm/sigfm.cpp b/libfprint/sigfm/sigfm.cpp
-index 1ade7b3..ce96c4d 100644
+index 1ade7b3..d4df75f 100644
 --- a/libfprint/sigfm/sigfm.cpp
 +++ b/libfprint/sigfm/sigfm.cpp
-@@ -19,24 +19,41 @@
+@@ -19,24 +19,42 @@
  // Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  //
  
@@ -4287,6 +4353,7 @@ index 1ade7b3..ce96c4d 100644
 -#include <sstream>
 -#include <string>
 +#include <cmath>
++#include <cstdint>
 +#include <cstring>
 +#include <memory>
 +#include <vector>
@@ -4296,7 +4363,7 @@ index 1ade7b3..ce96c4d 100644
  
  namespace bin {
  
-@@ -44,7 +61,7 @@ template<>
+@@ -44,7 +62,7 @@ template<>
  struct serializer<SigfmImgInfo> : public std::true_type {
      static void serialize(const SigfmImgInfo& info, stream& out)
      {
@@ -4305,7 +4372,7 @@ index 1ade7b3..ce96c4d 100644
      }
  };
  
-@@ -53,46 +70,367 @@ struct deserializer<SigfmImgInfo> : public std::true_type {
+@@ -53,46 +71,367 @@ struct deserializer<SigfmImgInfo> : public std::true_type {
      static SigfmImgInfo deserialize(stream& in)
      {
          SigfmImgInfo info;
@@ -4701,7 +4768,33 @@ index 1ade7b3..ce96c4d 100644
  unsigned char* sigfm_serialize_binary(SigfmImgInfo* info, int* outlen)
  {
      bin::stream s;
-@@ -114,103 +452,314 @@ SigfmImgInfo* sigfm_deserialize_binary(const unsigned char* bytes, int len)
+@@ -104,6 +443,25 @@ unsigned char* sigfm_serialize_binary(SigfmImgInfo* info, int* outlen)
+ SigfmImgInfo* sigfm_deserialize_binary(const unsigned char* bytes, int len)
+ {
+     try {
++        /* Validate the layout BEFORE decoding: the generic cv::Mat reader
++         * trusts the size fields and does not check that the data is there
++         * (truncated or corrupted input read past the buffer, or allocated
++         * whatever the header asked for). Layout: type, rows, cols (int32),
++         * rows*cols float32, quality (int32). */
++        if (!bytes || len < 16)
++            return nullptr;
++        int type, rows, cols;
++        std::memcpy(&type, bytes, 4);
++        std::memcpy(&rows, bytes + 4, 4);
++        std::memcpy(&cols, bytes + 8, 4);
++        constexpr int kMaxSide = 4096;
++        if (type != CV_32F || rows < 1 || cols < 1 || rows > kMaxSide ||
++            cols > kMaxSide)
++            return nullptr;
++        const int64_t expected = 12 + int64_t{rows} * cols * 4 + 4;
++        if (int64_t{len} != expected)
++            return nullptr;
++
+         bin::stream s{bytes, bytes + len};
+         auto info = std::make_unique<SigfmImgInfo>();
+         s >> *info;
+@@ -114,103 +472,314 @@ SigfmImgInfo* sigfm_deserialize_binary(const unsigned char* bytes, int len)
      }
  }
  
@@ -5000,14 +5093,14 @@ index 1ade7b3..ce96c4d 100644
 +{
 +    try {
 +        cv::Mat u8(height, width, CV_8UC1, const_cast<unsigned char*>(pix));
-+        auto* info = new SigfmImgInfo{};
++        auto info = std::make_unique<SigfmImgInfo>();  // freed if OpenCV throws
 +        u8.convertTo(info->img, CV_32F);
 +        info->img -= cv::mean(info->img)[0];
 +        // The meaningful quality is the one measured by
 +        // sigfm_preprocess_residual; recomputed here on the quantised image
 +        // it is only a safeguard for callers that skip preprocessing.
 +        info->quality = sigfm_quality_8u(pix, width, height);
-+        return info;
++        return info.release();
 +    }
 +    catch (...) {
 +        return nullptr;
@@ -5178,7 +5271,7 @@ index 671a2b6..edca5d0 100644
  }
  #endif
 diff --git a/meson.build b/meson.build
-index 7bcd978..cd6ec6c 100644
+index 7bcd978..715d1b6 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -124,6 +124,7 @@ default_drivers = [
@@ -5216,6 +5309,1768 @@ index 7bcd978..cd6ec6c 100644
      elif i == 'nss'
          nss_dep = dependency('nss', required: false)
          if not nss_dep.found()
+@@ -310,6 +324,9 @@ endif
+ 
+ subdir('data')
+ subdir('tests')
++if 'goodixtls53xd' in drivers
++    subdir('tests/goodix53xd')
++endif
+ 
+ pkgconfig = import('pkgconfig')
+ pkgconfig.generate(
+diff --git a/tests/goodix53xd/meson.build b/tests/goodix53xd/meson.build
+new file mode 100644
+index 0000000..00549e4
+--- /dev/null
++++ b/tests/goodix53xd/meson.build
+@@ -0,0 +1,27 @@
++# Unit tests of the goodixtls53xd driver and of the sigfm matcher.
++# Synthetic data only. Run with `meson test` (suite: goodix53xd); under
++# ASan/UBSan with `meson setup -Db_sanitize=address,undefined`
++# (see docs/TESTING.md).
++
++test_sigfm = executable('test-sigfm',
++    'test-sigfm.cpp',
++    include_directories: include_directories('../../libfprint'),
++    dependencies: [opencv],
++    link_with: [libsigfm],
++)
++test('sigfm', test_sigfm, suite: ['goodix53xd'], timeout: 300)
++
++# C tests link against the private libraries, like libfprint's own unit tests.
++# test-goodix53xd.c #includes the driver source to reach its static helpers.
++goodix_test_cflags = ['-Wno-missing-prototypes', '-Wno-missing-declarations']
++
++foreach t : ['goodix-proto', 'goodix53xd', 'sigfm-decision']
++    exe = executable('test-' + t,
++        'test-' + t + '.c',
++        dependencies: [libfprint_private_dep] + optional_deps,
++        include_directories: include_directories('../../libfprint'),
++        c_args: goodix_test_cflags,
++        link_with: [libfprint_drivers],
++    )
++    test(t, exe, suite: ['goodix53xd'], timeout: 300)
++endforeach
+diff --git a/tests/goodix53xd/test-goodix-proto.c b/tests/goodix53xd/test-goodix-proto.c
+new file mode 100644
+index 0000000..ed45eac
+--- /dev/null
++++ b/tests/goodix53xd/test-goodix-proto.c
+@@ -0,0 +1,462 @@
++/*
++ * Tests of the goodixtls wire format and of the reply parsers: encode/decode
++ * round trips, truncated and hostile input. Buffers are allocated with their
++ * exact size so that AddressSanitizer catches any read past the end.
++ */
++
++#include <glib.h>
++#include <string.h>
++
++#include "drivers_api.h"
++#include "drivers/goodixtls/goodix.h"
++#include "drivers/goodixtls/goodix_proto.h"
++
++/* --- helpers ------------------------------------------------------------ */
++
++static guint8 *
++exact (const guint8 *src, gsize len)
++{
++  guint8 *p = g_malloc (len ? len : 1);
++
++  if (len)
++    memcpy (p, src, len);
++  return p;
++}
++
++/* --- pack / protocol framing ------------------------------------------- */
++
++static void
++test_pack_roundtrip (void)
++{
++  const guint8 payload[] = { 1, 2, 3, 4, 5 };
++  guint8 *enc = NULL, *dec = NULL, flags = 0;
++  guint32 enc_len = 0;
++  guint16 dec_len = 0;
++  gboolean ck = FALSE;
++
++  goodix_encode_pack (GOODIX_FLAGS_MSG_PROTOCOL, (guint8 *) payload,
++                      sizeof payload, FALSE, &enc, &enc_len);
++  g_assert_cmpuint (enc_len, ==, 4 + sizeof payload);
++  g_assert_true (goodix_decode_pack (enc, enc_len, &flags, &dec, &dec_len, &ck));
++  g_assert_cmpuint (flags, ==, GOODIX_FLAGS_MSG_PROTOCOL);
++  g_assert_cmpuint (dec_len, ==, sizeof payload);
++  g_assert_cmpmem (dec, dec_len, payload, sizeof payload);
++  g_assert_true (ck);
++  g_free (dec);
++  g_free (enc);
++
++  /* padded to a multiple of the endpoint size, trailing bytes ignored */
++  goodix_encode_pack (GOODIX_FLAGS_TLS, (guint8 *) payload, sizeof payload, TRUE,
++                      &enc, &enc_len);
++  g_assert_cmpuint (enc_len % GOODIX_EP_OUT_MAX_BUF_SIZE, ==, 0);
++  g_assert_true (goodix_decode_pack (enc, enc_len, &flags, &dec, &dec_len, &ck));
++  g_assert_cmpuint (dec_len, ==, sizeof payload);
++  g_free (dec);
++  g_free (enc);
++}
++
++static void
++test_protocol_roundtrip (void)
++{
++  const guint8 payload[] = { 0xde, 0xad, 0xbe, 0xef };
++  guint8 *enc = NULL, *dec = NULL, cmd = 0;
++  guint32 enc_len = 0;
++  guint16 dec_len = 0;
++  gboolean ck = FALSE, nck = FALSE;
++
++  goodix_encode_protocol (GOODIX_CMD_READ_OTP, (guint8 *) payload, sizeof payload,
++                          TRUE, FALSE, &enc, &enc_len);
++  g_assert_true (goodix_decode_protocol (enc, enc_len, &cmd, &dec, &dec_len, &ck, &nck));
++  g_assert_cmpuint (cmd, ==, GOODIX_CMD_READ_OTP);
++  g_assert_cmpmem (dec, dec_len, payload, sizeof payload);
++  g_assert_true (ck);
++  g_assert_false (nck);
++  g_free (dec);
++  g_free (enc);
++
++  goodix_encode_protocol (GOODIX_CMD_NOP, NULL, 0, FALSE, FALSE, &enc, &enc_len);
++  g_assert_true (goodix_decode_protocol (enc, enc_len, &cmd, &dec, &dec_len, &ck, &nck));
++  g_assert_cmpuint (dec_len, ==, 0);
++  g_assert_true (nck);
++  g_free (dec);
++  g_free (enc);
++}
++
++/* Every strict prefix of a valid message is "incomplete", never a parse. */
++static void
++test_truncated (void)
++{
++  const guint8 payload[] = { 9, 8, 7, 6, 5, 4, 3 };
++  guint8 *enc = NULL;
++  guint32 enc_len = 0;
++
++  goodix_encode_pack (GOODIX_FLAGS_TLS_DATA, (guint8 *) payload, sizeof payload,
++                      FALSE, &enc, &enc_len);
++  for (guint32 n = 0; n < enc_len; n++)
++    {
++      guint8 *cut = exact (enc, n), flags, *dec = NULL;
++      guint16 dl;
++      gboolean ck;
++
++      g_assert_false (goodix_decode_pack (cut, n, &flags, &dec, &dl, &ck));
++      g_assert_null (dec);
++      g_free (cut);
++    }
++  g_free (enc);
++
++  goodix_encode_protocol (GOODIX_CMD_FIRMWARE_VERSION, (guint8 *) payload,
++                          sizeof payload, TRUE, FALSE, &enc, &enc_len);
++  for (guint32 n = 0; n < enc_len; n++)
++    {
++      guint8 *cut = exact (enc, n), cmd, *dec = NULL;
++      guint16 dl;
++      gboolean ck, nck;
++
++      g_assert_false (goodix_decode_protocol (cut, n, &cmd, &dec, &dl, &ck, &nck));
++      g_assert_null (dec);
++      g_free (cut);
++    }
++  g_free (enc);
++}
++
++/* A protocol length field of 0 cannot even hold the checksum byte. It used
++ * to wrap to a 65535-byte payload. */
++static void
++test_protocol_zero_length (void)
++{
++  const guint8 raw[] = { 0x20, 0x00, 0x00, 0x88 };
++  guint8 *buf = exact (raw, sizeof raw), cmd, *dec = NULL;
++  guint16 dl = 0;
++  gboolean ck, nck;
++
++  g_assert_false (goodix_decode_protocol (buf, sizeof raw, &cmd, &dec, &dl, &ck, &nck));
++  g_assert_null (dec);
++  g_free (buf);
++
++  /* same with a huge buffer behind it */
++  buf = g_malloc0 (70000);
++  buf[0] = 0x20;
++  g_assert_false (goodix_decode_protocol (buf, 70000, &cmd, &dec, &dl, &ck, &nck));
++  g_assert_null (dec);
++  g_free (buf);
++}
++
++/* Corrupted messages are still decoded, but flagged. */
++static void
++test_checksums (void)
++{
++  const guint8 payload[] = { 1, 2, 3, 0xf0, 0xf1, 0xf2 };
++  guint8 *enc = NULL, *dec = NULL, flags, cmd;
++  guint32 len = 0;
++  guint16 dl;
++  gboolean ck, nck;
++
++  /* a payload whose byte sum is > 0xaa exercises the byte comparison */
++  goodix_encode_protocol (GOODIX_CMD_ACK, (guint8 *) payload, sizeof payload,
++                          TRUE, FALSE, &enc, &len);
++  g_assert_true (goodix_decode_protocol (enc, len, &cmd, &dec, &dl, &ck, &nck));
++  g_assert_true (ck);
++  g_free (dec);
++  for (guint32 i = 0; i < len; i++)
++    {
++      enc[i] ^= 0x10;
++      g_assert_true (goodix_decode_protocol (enc, len, &cmd, &dec, &dl, &ck, &nck) ||
++                     i < 3 /* corrupted length field: may be incomplete */);
++      if (i >= 3 || dl == sizeof payload)
++        g_assert_false (ck);
++      g_free (dec);
++      dec = NULL;
++      enc[i] ^= 0x10;
++    }
++  g_free (enc);
++
++  goodix_encode_pack (GOODIX_FLAGS_TLS_DATA, (guint8 *) payload, sizeof payload,
++                      FALSE, &enc, &len);
++  enc[3] ^= 0x01;     /* header checksum */
++  g_assert_true (goodix_decode_pack (enc, len, &flags, &dec, &dl, &ck));
++  g_assert_false (ck);
++  g_free (dec);
++  g_free (enc);
++}
++
++/* Random buffers of random size: whatever is accepted must lie inside the
++ * buffer (ASan checks the read). */
++static void
++test_fuzz_decode (void)
++{
++  GRand *r = g_rand_new_with_seed (1234);
++
++  for (int it = 0; it < 20000; it++)
++    {
++      gsize n = g_rand_int_range (r, 0, 80);
++      guint8 *buf = g_malloc (n ? n : 1);
++      guint8 flags, cmd, *dec = NULL, *dec2 = NULL;
++      guint16 dl = 0, dl2 = 0;
++      gboolean ck, nck;
++
++      for (gsize i = 0; i < n; i++)
++        buf[i] = g_rand_int (r);
++      /* favour small length fields so that some messages are valid */
++      if (n >= 3 && g_rand_boolean (r))
++        {
++          buf[1] = g_rand_int_range (r, 0, 5);
++          buf[2] = 0;
++        }
++      if (goodix_decode_pack (buf, n, &flags, &dec, &dl, &ck))
++        g_assert_cmpuint ((gsize) dl + 4, <=, n);
++      if (goodix_decode_protocol (buf, n, &cmd, &dec2, &dl2, &ck, &nck))
++        g_assert_cmpuint ((gsize) dl2 + 4, <=, n);
++      g_free (dec);
++      g_free (dec2);
++      g_free (buf);
++    }
++  g_rand_free (r);
++}
++
++/* --- reply parsers ------------------------------------------------------ */
++
++typedef struct
++{
++  int calls;
++  gboolean success;
++  guint16 number;
++  guint32 flags;
++  guint16 length;
++  guint8 psk[64];
++  gboolean has_error;
++  gchar fw[64];
++} Cap;
++
++static void
++cb_reset (FpDevice *d, gboolean ok, guint16 n, gpointer u, GError *e)
++{
++  Cap *c = u;
++
++  c->calls++;
++  c->success = ok;
++  c->number = n;
++  c->has_error = e != NULL;
++  g_clear_error (&e);
++}
++
++static void
++cb_psk (FpDevice *d, gboolean ok, guint32 flags, guint8 *psk, guint16 len,
++        gpointer u, GError *e)
++{
++  Cap *c = u;
++
++  c->calls++;
++  c->success = ok;
++  c->flags = flags;
++  c->length = len;
++  c->has_error = e != NULL;
++  if (ok && len <= sizeof c->psk)
++    memcpy (c->psk, psk, len);
++  g_clear_error (&e);
++}
++
++static void
++cb_success (FpDevice *d, gboolean ok, gpointer u, GError *e)
++{
++  Cap *c = u;
++
++  c->calls++;
++  c->success = ok;
++  c->has_error = e != NULL;
++  g_clear_error (&e);
++}
++
++static void
++cb_fw (FpDevice *d, gchar *fw, gpointer u, GError *e)
++{
++  Cap *c = u;
++
++  c->calls++;
++  c->has_error = e != NULL;
++  if (fw)
++    g_strlcpy (c->fw, fw, sizeof c->fw);
++  g_clear_error (&e);
++}
++
++static GoodixCallbackInfo *
++info (GCallback cb, Cap *c)
++{
++  GoodixCallbackInfo *i = g_new0 (GoodixCallbackInfo, 1);
++
++  i->callback = cb;
++  i->user_data = c;
++  return i;
++}
++
++static void
++test_receive_reset (void)
++{
++  Cap c = { 0 };
++  const guint8 good[] = { 0x01, 0x00, 0x08 };    /* number 0x0800 = 2048 */
++  guint8 *buf = exact (good, sizeof good);
++
++  goodix_receive_reset (NULL, buf, sizeof good, info (G_CALLBACK (cb_reset), &c), NULL);
++  g_assert_cmpint (c.calls, ==, 1);
++  g_assert_true (c.success);
++  g_assert_cmpuint (c.number, ==, 2048);
++  g_free (buf);
++
++  for (guint16 n = 0; n < 8; n++)
++    {
++      if (n == 3)
++        continue;
++      memset (&c, 0, sizeof c);
++      buf = g_malloc0 (n ? n : 1);
++      goodix_receive_reset (NULL, buf, n, info (G_CALLBACK (cb_reset), &c), NULL);
++      g_assert_cmpint (c.calls, ==, 1);
++      g_assert_false (c.success);
++      g_assert_true (c.has_error);
++      g_free (buf);
++    }
++}
++
++static guint8 *
++psk_reply (guint8 status, guint32 flags, guint32 plen, const guint8 *psk,
++           gsize psk_bytes, gsize *out_len)
++{
++  gsize n = 1 + 8 + psk_bytes;
++  guint8 *b = g_malloc (n);
++
++  b[0] = status;
++  flags = GUINT32_TO_LE (flags);
++  plen = GUINT32_TO_LE (plen);
++  memcpy (b + 1, &flags, 4);
++  memcpy (b + 5, &plen, 4);
++  if (psk_bytes)
++    memcpy (b + 9, psk, psk_bytes);
++  *out_len = n;
++  return b;
++}
++
++static void
++test_receive_psk (void)
++{
++  Cap c = { 0 };
++  guint8 key[32];
++  gsize n;
++  guint8 *b;
++
++  for (int i = 0; i < 32; i++)
++    key[i] = i + 1;
++
++  /* well-formed reply */
++  b = psk_reply (0, 0xbb020003, 32, key, 32, &n);
++  goodix_receive_preset_psk_read (NULL, b, n, info (G_CALLBACK (cb_psk), &c), NULL);
++  g_assert_true (c.success);
++  g_assert_cmpuint (c.flags, ==, 0xbb020003);
++  g_assert_cmpuint (c.length, ==, 32);
++  g_assert_cmpmem (c.psk, 32, key, 32);
++  g_free (b);
++
++  /* declared PSK length larger than what was received, including values
++   * that wrap a 32-bit "length + header" sum */
++  const guint32 evil[] = { 33, 0x100, 0xffff, 0x10000, 0xfffffff0, 0xfffffff7,
++                           0xfffffff8, 0xfffffff9, 0xfffffffa, 0xfffffffb,
++                           0xfffffffc, 0xffffffff, 0x80000000 };
++  for (guint k = 0; k < G_N_ELEMENTS (evil); k++)
++    {
++      memset (&c, 0, sizeof c);
++      b = psk_reply (0, 1, evil[k], key, 32, &n);
++      goodix_receive_preset_psk_read (NULL, b, n, info (G_CALLBACK (cb_psk), &c), NULL);
++      g_assert_cmpint (c.calls, ==, 1);
++      g_assert_false (c.success);
++      g_assert_true (c.has_error);
++      g_free (b);
++    }
++
++  /* every truncation of a good reply: error, never an overread */
++  for (gsize cut = 0; cut < 1 + 8 + 32; cut++)
++    {
++      memset (&c, 0, sizeof c);
++      b = psk_reply (0, 1, 32, key, 32, &n);
++      guint8 *t = exact (b, cut);
++      g_free (b);
++      goodix_receive_preset_psk_read (NULL, t, cut, info (G_CALLBACK (cb_psk), &c), NULL);
++      g_assert_cmpint (c.calls, ==, 1);
++      g_assert_false (c.success);
++      g_free (t);
++    }
++
++  /* non-zero status is a plain failure (no error object) */
++  memset (&c, 0, sizeof c);
++  b = psk_reply (1, 0, 0, NULL, 0, &n);
++  goodix_receive_preset_psk_read (NULL, b, n, info (G_CALLBACK (cb_psk), &c), NULL);
++  g_assert_false (c.success);
++  g_assert_false (c.has_error);
++  g_free (b);
++
++  /* zero-length PSK */
++  memset (&c, 0, sizeof c);
++  b = psk_reply (0, 7, 0, NULL, 0, &n);
++  /* pad to the minimum accepted size */
++  guint8 *p = g_malloc0 (13);
++  memcpy (p, b, n);
++  goodix_receive_preset_psk_read (NULL, p, 13, info (G_CALLBACK (cb_psk), &c), NULL);
++  g_assert_cmpint (c.calls, ==, 1);
++  g_free (p);
++  g_free (b);
++}
++
++static void
++test_receive_success_and_fw (void)
++{
++  Cap c = { 0 };
++  const guint8 ok[] = { 1, 0 };
++  guint8 *b = exact (ok, 2);
++
++  goodix_receive_success (NULL, b, 2, info (G_CALLBACK (cb_success), &c), NULL);
++  g_assert_true (c.success);
++  g_free (b);
++  for (guint16 n = 0; n < 6; n++)
++    {
++      if (n == 2)
++        continue;
++      memset (&c, 0, sizeof c);
++      b = g_malloc0 (n ? n : 1);
++      goodix_receive_success (NULL, b, n, info (G_CALLBACK (cb_success), &c), NULL);
++      g_assert_false (c.success);
++      g_assert_true (c.has_error);
++      g_free (b);
++    }
++
++  /* firmware string without terminator, empty, and long */
++  memset (&c, 0, sizeof c);
++  b = exact ((const guint8 *) "GF5298", 6);
++  goodix_receive_firmware_version (NULL, b, 6, info (G_CALLBACK (cb_fw), &c), NULL);
++  g_assert_cmpstr (c.fw, ==, "GF5298");
++  g_free (b);
++  memset (&c, 0, sizeof c);
++  b = g_malloc (1);
++  goodix_receive_firmware_version (NULL, b, 0, info (G_CALLBACK (cb_fw), &c), NULL);
++  g_assert_cmpstr (c.fw, ==, "");
++  g_free (b);
++  memset (&c, 0, sizeof c);
++  b = g_malloc0 (65535);
++  memset (b, 'x', 65535);
++  goodix_receive_firmware_version (NULL, b, 65535, info (G_CALLBACK (cb_fw), &c), NULL);
++  g_assert_cmpint (c.calls, ==, 1);
++  g_free (b);
++}
++
++int
++main (int argc, char *argv[])
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/goodix/proto/pack-roundtrip", test_pack_roundtrip);
++  g_test_add_func ("/goodix/proto/protocol-roundtrip", test_protocol_roundtrip);
++  g_test_add_func ("/goodix/proto/truncated", test_truncated);
++  g_test_add_func ("/goodix/proto/zero-length", test_protocol_zero_length);
++  g_test_add_func ("/goodix/proto/checksums", test_checksums);
++  g_test_add_func ("/goodix/proto/fuzz-decode", test_fuzz_decode);
++  g_test_add_func ("/goodix/receive/reset", test_receive_reset);
++  g_test_add_func ("/goodix/receive/preset-psk-read", test_receive_psk);
++  g_test_add_func ("/goodix/receive/success-firmware", test_receive_success_and_fw);
++
++  return g_test_run ();
++}
+diff --git a/tests/goodix53xd/test-goodix53xd.c b/tests/goodix53xd/test-goodix53xd.c
+new file mode 100644
+index 0000000..e7cf80b
+--- /dev/null
++++ b/tests/goodix53xd/test-goodix53xd.c
+@@ -0,0 +1,651 @@
++/*
++ * Tests of the pure helpers of the goodixtls53xd driver: OTP decoding and
++ * chip configuration, config checksum, 12-bit frame unpacking, FDT
++ * threshold encoding, base validation and exposure control.
++ *
++ * The helpers are static, so the driver source is included here: the driver
++ * itself is not modified for the tests.
++ */
++
++#include "drivers/goodixtls/goodix53xd.c"
++
++#include <glib.h>
++
++/* --- helpers ------------------------------------------------------------ */
++
++static guint16
++cfg_word (const guint8 *cfg, int o)
++{
++  return cfg[o] | cfg[o + 1] << 8;
++}
++
++/* Value of register @reg in config section @section (same table layout as
++ * cfg_set_reg), or -1. Written independently from the driver code. */
++static int
++cfg_get (const guint8 *cfg, int section, guint16 reg)
++{
++  int start = cfg[2 * section + 1], len = cfg[2 * section + 2];
++
++  for (int o = start; o + 3 < start + len; o += 4)
++    if (cfg_word (cfg, o) == reg)
++      return cfg_word (cfg, o + 2);
++  return -1;
++}
++
++static void
++check_cfg_checksum (const guint8 *cfg)
++{
++  guint16 sum = 0xa5a5;
++
++  /* the 128 words, checksum included, add up to 0xa5a5 + 0 */
++  for (int i = 0; i < 128; i++)
++    sum += cfg_word (cfg, 2 * i);
++  g_assert_cmpuint (sum, ==, 0);
++}
++
++/* --- cfg_checksum / cfg_set_reg ----------------------------------------- */
++
++static void
++test_template_checksum (void)
++{
++  guint8 cfg[256];
++
++  /* The stored template does not carry a valid checksum (the driver always
++   * recomputes it after patching), but the checksum function must make any
++   * config valid. */
++  g_assert_cmpuint (sizeof goodix_53xd_config_template, ==, 256);
++  memcpy (cfg, goodix_53xd_config_template, sizeof cfg);
++  guint16 s = cfg_checksum (cfg);
++  cfg[254] = s & 0xff;
++  cfg[255] = s >> 8;
++  check_cfg_checksum (cfg);
++  /* the checksum covers the first 127 words only */
++  cfg[254] ^= 0xff;
++  g_assert_cmpuint (cfg_checksum (cfg), ==, s);
++  cfg[0] ^= 1;
++  g_assert_cmpuint (cfg_checksum (cfg), !=, s);
++}
++
++static void
++test_cfg_set_reg (void)
++{
++  guint8 cfg[256];
++
++  memcpy (cfg, goodix_53xd_config_template, sizeof cfg);
++  const int before4 = cfg_get (cfg, 4, 0x5c), before2 = cfg_get (cfg, 2, 0x5c);
++
++  g_assert_cmpint (before4, >=, 0);
++  g_assert_cmpint (before2, >=, 0);
++  cfg_set_reg (cfg, 4, 0x5c, 0x1234);
++  g_assert_cmpint (cfg_get (cfg, 4, 0x5c), ==, 0x1234);
++  g_assert_cmpint (cfg_get (cfg, 2, 0x5c), ==, before2);   /* other section untouched */
++
++  /* Only that register changed (4 bytes at most differ from the template). */
++  int diff = 0;
++  for (int i = 0; i < 256; i++)
++    diff += cfg[i] != goodix_53xd_config_template[i];
++  g_assert_cmpint (diff, <=, 2);
++
++  /* checksum invariant after patching and re-summing */
++  guint16 s = cfg_checksum (cfg);
++  cfg[254] = s & 0xff;
++  cfg[255] = s >> 8;
++  check_cfg_checksum (cfg);
++
++  /* unknown register: nothing changes, nothing written out of the section */
++  guint8 snap[256];
++  memcpy (snap, cfg, sizeof snap);
++  g_test_expect_message ("libfprint-goodixtls53xd", G_LOG_LEVEL_WARNING, "*not found*");
++  cfg_set_reg (cfg, 4, 0xfffe, 0x1111);
++  g_test_assert_expected_messages ();
++  g_assert_cmpmem (cfg, 256, snap, 256);
++
++  /* every section index of the table, with every register it holds */
++  for (int sec = 0; sec < 8; sec++)
++    {
++      int start = cfg[2 * sec + 1], len = cfg[2 * sec + 2];
++
++      if (start < 0x10 || start + len > 254)
++        continue;               /* not a section of the table */
++      for (int o = start; o + 3 < start + len; o += 4)
++        {
++          guint8 c2[256];
++          guint16 reg = cfg_word (cfg, o);
++
++          memcpy (c2, cfg, sizeof c2);
++          cfg_set_reg (c2, sec, reg, 0xabcd);
++          g_assert_cmpint (cfg_get (c2, sec, reg), ==, 0xabcd);
++        }
++    }
++}
++
++/* --- OTP decoding ------------------------------------------------------- */
++
++static void
++test_otp_minimal (void)
++{
++  FpiDeviceGoodixTls53XD self = { 0 };
++  guint8 otp[64] = { 0 };
++
++  /* empty OTP: no DAC, template config untouched */
++  self.otp = otp;
++  goodix53xd_chip_config (&self);
++  for (int i = 0; i < 4; i++)
++    {
++      g_assert_cmpuint (self.dach[i], ==, 0);
++      g_assert_cmpuint (self.dacl[i], ==, 0);
++    }
++  g_assert_false (self.hv_reg);
++  /* delta default (v & 0x3e == 0 -> 0xd) is applied, tcodes are not */
++  g_assert_cmpint (cfg_get (self.config, 2, 0x82), ==, 0x0d80);
++  g_assert_cmpint (cfg_get (self.config, 4, 0x5c), ==,
++                   cfg_get (goodix_53xd_config_template, 4, 0x5c));
++  check_cfg_checksum (self.config);
++  g_assert_cmpfloat (self.adj.slope, ==, 74.0f);
++  g_assert_cmpint (self.adj.dac, ==, 0);
++  g_assert_cmpint (self.adj.min, ==, 0);
++  g_assert_cmpint (self.adj.max, ==, 800 / 74 + 1);
++}
++
++static void
++test_otp_first_block (void)
++{
++  FpiDeviceGoodixTls53XD self = { 0 };
++  guint8 otp[64] = { 0 };
++
++  /* only the "generic" block (bytes 0x11, 0x16, 0x1f) */
++  otp[0x11] = 0x41;
++  otp[0x16] = 0x23;
++  otp[0x1f] = 0x45;
++  otp[0x1b] = 0x30;               /* image tcode = 0x60 */
++  otp[0x20] = 0x11;               /* FDT tcode */
++  self.otp = otp;
++  goodix53xd_chip_config (&self);
++
++  g_assert_cmpuint (self.dach[0], ==, 0x123);   /* 0x4123 & 0x1ff */
++  g_assert_cmpuint (self.dacl[0], ==, 0x145);   /* (0x41 & 0x40) << 2 | 0x45 */
++  g_assert_false (self.hv_reg);
++  g_assert_cmpint (cfg_get (self.config, 4, 0x5c), ==, 0x60);
++  g_assert_cmpint (cfg_get (self.config, 2, 0x5c), ==, 0x11);
++  g_assert_cmpint (cfg_get (self.config, 2, 0x82), ==, 0x0d80);
++  g_assert_cmpint (cfg_get (self.config, 2, 0x56), ==,
++                   cfg_get (goodix_53xd_config_template, 2, 0x56));
++  check_cfg_checksum (self.config);
++
++  /* exposure control parameters */
++  g_assert_cmpfloat_with_epsilon (self.adj.slope, 0x60 * 0.326f, 1e-4);
++  g_assert_cmpint (self.adj.dac, ==, 0x123);
++  g_assert_cmpint (self.adj.min, ==, 0x123 - (int) (300 / self.adj.slope) - 1);
++  g_assert_cmpint (self.adj.max, ==, 0x123 + (int) (800 / self.adj.slope) + 1);
++}
++
++static void
++test_otp_full (void)
++{
++  FpiDeviceGoodixTls53XD self = { 0 };
++  guint8 otp[64] = { 0 };
++
++  /* generic block present, then overridden by the "v" block */
++  otp[0x11] = 0x41; otp[0x16] = 0x23; otp[0x1f] = 0x45;
++  otp[0x17] = 0xe5;               /* HV bit, 0x40, bit 0, (v & 0x3e) = 0x24 */
++  otp[0x1a] = 0x77; otp[0x21] = 0x33;
++  otp[0x28] = 0xfe;               /* all the t bits, fdt_offset = 3 */
++  otp[0x29] = 0x05; otp[0x2c] = 0x06;
++  otp[0x2a] = 0x07; otp[0x2d] = 0x08;
++  otp[0x2b] = 0x09; otp[0x2e] = 0x0a;
++  otp[0x1b] = 0x20;               /* tcode 0x40 */
++  otp[0x20] = 0x15;
++  self.otp = otp;
++  goodix53xd_chip_config (&self);
++
++  g_assert_true (self.hv_reg);
++  g_assert_cmpuint (self.dacl[0], ==, 0x133);   /* (v & 0x40) << 2 | 0x33 */
++  g_assert_cmpuint (self.dach[0], ==, 0x177);   /* (v & 1) << 8 | 0x77 */
++  g_assert_cmpuint (self.dacl[1], ==, 0x005);   /* (0xfe05) & 0x1ff */
++  g_assert_cmpuint (self.dach[1], ==, 0x106);   /* (t & 8) << 5 | b */
++  g_assert_cmpuint (self.dacl[2], ==, 0x107);   /* (t & 2) << 7 | b */
++  g_assert_cmpuint (self.dach[2], ==, 0x108);   /* (t & 0x10) << 4 | b */
++  g_assert_cmpuint (self.dacl[3], ==, 0x109);   /* (t & 4) << 6 | b */
++  g_assert_cmpuint (self.dach[3], ==, 0x10a);   /* (t & 0x20) << 3 | b */
++  /* delta = (((0xe5 & 0x3e) >> 1) + 1) / 3 = (18 + 1) / 3 = 6 */
++  g_assert_cmpint (cfg_get (self.config, 2, 0x82), ==, 6 << 8 | 0x80);
++  g_assert_cmpint (cfg_get (self.config, 2, 0x56), ==, 3 + 0x1406);
++  g_assert_cmpint (cfg_get (self.config, 4, 0x5c), ==, 0x40);
++  g_assert_cmpint (cfg_get (self.config, 2, 0x5c), ==, 0x15);
++  check_cfg_checksum (self.config);
++  g_assert_cmpint (self.adj.dac, ==, 0x177);
++  g_assert_cmpint (self.adj.max, <=, 0x1ff);
++
++  /* DAC values never exceed 9 bits, whatever the OTP says */
++  memset (otp, 0xff, sizeof otp);
++  goodix53xd_chip_config (&self);
++  for (int i = 0; i < 4; i++)
++    {
++      g_assert_cmpuint (self.dach[i], <=, 0x1ff);
++      g_assert_cmpuint (self.dacl[i], <=, 0x1ff);
++    }
++  g_assert_cmpint (self.adj.min, >=, 0);
++  g_assert_cmpint (self.adj.max, <=, 0x1ff);
++  g_assert_cmpint (self.adj.min, <=, self.adj.max);
++  check_cfg_checksum (self.config);
++}
++
++/* Every possible value of each OTP byte that feeds the decoding, one at a
++ * time and in random combinations: checksum invariant, bounded DACs,
++ * sane exposure parameters. */
++static void
++test_otp_exhaustive (void)
++{
++  FpiDeviceGoodixTls53XD self = { 0 };
++  guint8 otp[64] = { 0 };
++  GRand *r = g_rand_new_with_seed (42);
++  const int bytes[] = { 0x11, 0x16, 0x17, 0x1a, 0x1b, 0x1f, 0x20, 0x21, 0x28,
++                        0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e };
++
++  self.otp = otp;
++  for (guint k = 0; k < G_N_ELEMENTS (bytes); k++)
++    for (int v = 0; v < 256; v++)
++      {
++        memset (otp, 0x5a, sizeof otp);
++        otp[bytes[k]] = v;
++        goodix53xd_chip_config (&self);
++        check_cfg_checksum (self.config);
++      }
++  for (int it = 0; it < 5000; it++)
++    {
++      for (int i = 0; i < 64; i++)
++        otp[i] = g_rand_int (r);
++      goodix53xd_chip_config (&self);
++      check_cfg_checksum (self.config);
++      for (int i = 0; i < 4; i++)
++        {
++          g_assert_cmpuint (self.dach[i], <=, 0x1ff);
++          g_assert_cmpuint (self.dacl[i], <=, 0x1ff);
++        }
++      g_assert_cmpint (self.adj.min, >=, 0);
++      g_assert_cmpint (self.adj.max, <=, 0x1ff);
++      g_assert_cmpint (self.adj.dac, >=, 0);
++      g_assert_cmpfloat (self.adj.slope, >, 0.0f);
++    }
++  g_rand_free (r);
++}
++
++/* --- frame decoding ----------------------------------------------------- */
++
++/* Encoder written from the packing formula: 4 samples of 12 bits in 6 bytes
++ *   b0 = p0[11:8] | p1[3:0] << 4   b1 = p0[7:0]   b2 = p2[7:0]
++ *   b3 = p1[11:4]                  b4 = p3[11:4]  b5 = p2[11:8] | p3[3:0] << 4 */
++static void
++encode_frame (const Goodix53xdPix *pix, guint8 *raw)
++{
++  for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i += 4, raw += 6)
++    {
++      const guint p0 = pix[i], p1 = pix[i + 1], p2 = pix[i + 2], p3 = pix[i + 3];
++
++      raw[0] = (p0 >> 8) | (p1 & 0xf) << 4;
++      raw[1] = p0 & 0xff;
++      raw[2] = p2 & 0xff;
++      raw[3] = p1 >> 4;
++      raw[4] = p3 >> 4;
++      raw[5] = (p2 >> 8) | (p3 & 0xf) << 4;
++    }
++}
++
++static void
++test_decode_frame (void)
++{
++  const gsize raw_size = (GOODIX53XD_RAW_FRAME_SIZE);
++  GRand *r = g_rand_new_with_seed (7);
++
++  g_assert_cmpuint (raw_size, ==, GOODIX53XD_FRAME_SIZE / 4 * 6);
++  for (int it = 0; it < 50; it++)
++    {
++      Goodix53xdPix *pix = g_new (Goodix53xdPix, GOODIX53XD_FRAME_SIZE);
++      Goodix53xdPix *out = g_new0 (Goodix53xdPix, GOODIX53XD_FRAME_SIZE);
++      guint8 *raw = g_malloc (raw_size);
++
++      for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i++)
++        {
++          switch (it)
++            {
++            case 0: pix[i] = 0; break;
++            case 1: pix[i] = 0xfff; break;
++            case 2: pix[i] = i & 0xfff; break;
++            default: pix[i] = g_rand_int (r) & 0xfff;
++            }
++        }
++      encode_frame (pix, raw);
++      decode_frame (out, raw);
++      g_assert_cmpmem (out, GOODIX53XD_FRAME_SIZE * sizeof *out, pix,
++                       GOODIX53XD_FRAME_SIZE * sizeof *pix);
++      g_free (pix);
++      g_free (out);
++      g_free (raw);
++    }
++
++  /* arbitrary raw bytes decode to 12-bit samples */
++  guint8 *raw = g_malloc (raw_size);
++  Goodix53xdPix *out = g_new (Goodix53xdPix, GOODIX53XD_FRAME_SIZE);
++  for (gsize i = 0; i < raw_size; i++)
++    raw[i] = g_rand_int (r);
++  decode_frame (out, raw);
++  for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i++)
++    g_assert_cmpuint (out[i], <=, 0xfff);
++  g_free (raw);
++  g_free (out);
++  g_rand_free (r);
++}
++
++static void
++test_frame_mean (void)
++{
++  Goodix53xdPix *f = g_new (Goodix53xdPix, GOODIX53XD_FRAME_SIZE);
++
++  for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i++)
++    f[i] = 0xfff;
++  g_assert_cmpint (frame_mean (f), ==, 0xfff);   /* no 32-bit overflow */
++  for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i++)
++    f[i] = i % 2 ? 100 : 200;
++  g_assert_cmpint (frame_mean (f), ==, 150);
++  g_free (f);
++}
++
++/* --- FDT ---------------------------------------------------------------- */
++
++static void
++test_fdt_encode (void)
++{
++  g_assert_cmpuint (fdt_encode (0), ==, 0);
++  g_assert_cmpuint (fdt_encode (-5), ==, 0);
++  g_assert_cmpuint (fdt_encode (-100000), ==, 0);
++  /* the "level 340" threshold is the documented 0xaaaa */
++  g_assert_cmpuint (fdt_encode (340), ==, GOODIX53XD_FDT_ALWAYS);
++  g_assert_cmpuint (fdt_encode (1), ==, 0);
++  g_assert_cmpuint (fdt_encode (2), ==, 0x80 * 2 | 1);
++  g_assert_cmpuint (fdt_encode (3), ==, 0x80 * 2 | 1);
++  /* formula for every level of the sensor's useful range */
++  for (int l = 0; l < 512; l++)
++    g_assert_cmpuint (fdt_encode (l), ==, ((l & ~1) << 7) | (l >> 1));
++  /* monotonic by steps of two */
++  for (int l = 0; l < 510; l += 2)
++    g_assert_cmpuint (fdt_encode (l + 2), >, fdt_encode (l));
++}
++
++static void
++test_fdt_build (void)
++{
++  FpiDeviceGoodixTls53XD self = { 0 };
++
++  for (int i = 0; i < 4; i++)
++    self.dacl[i] = 0x100 + i * 0x11;
++  for (int c = 0; c < 8; c++)
++    self.fdt_levels[c] = 340 + c;
++
++  memset (self.fdt_payload, 0x55, sizeof self.fdt_payload);
++  fdt_build (&self, TRUE, 0);
++  g_assert_cmpuint (self.fdt_payload[0], ==, 0x8c);
++  g_assert_cmpuint (self.fdt_payload[1], ==, 0x01);
++  for (int i = 0; i < 4; i++)
++    {
++      g_assert_cmpuint (self.fdt_payload[2 + 2 * i], ==, self.dacl[i] & 0xff);
++      g_assert_cmpuint (self.fdt_payload[3 + 2 * i], ==, self.dacl[i] >> 8);
++    }
++  for (int c = 0; c < 8; c++)
++    g_assert_cmpuint (cfg_word (self.fdt_payload, 10 + 2 * c), ==, 0xaaaa);
++  g_assert_cmpuint (self.fdt_payload[26], ==, 0);
++
++  fdt_build (&self, FALSE, 1);
++  for (int c = 0; c < 8; c++)
++    g_assert_cmpuint (cfg_word (self.fdt_payload, 10 + 2 * c), ==,
++                      fdt_encode (340 + c - GOODIX53XD_FDT_MARGIN));
++  g_assert_cmpuint (self.fdt_payload[26], ==, 1);
++
++  /* rest levels below the margin must not wrap around */
++  for (int c = 0; c < 8; c++)
++    self.fdt_levels[c] = c;
++  fdt_build (&self, FALSE, 1);
++  for (int c = 0; c < 8; c++)
++    g_assert_cmpuint (cfg_word (self.fdt_payload, 10 + 2 * c), ==, 0);
++  g_assert_cmpuint (sizeof self.fdt_payload, ==, 27);
++}
++
++/* --- FDT rest-level event parsing ------------------------------------------ */
++
++static int g_ssm_state_seen = -1;
++
++static void
++fdt_ssm_handler (FpiSsm *ssm, FpDevice *dev)
++{
++  g_ssm_state_seen = fpi_ssm_get_cur_state (ssm);
++}
++
++static void
++fdt_ssm_done (FpiSsm *ssm, FpDevice *dev, GError *error)
++{
++  g_clear_error (&error);
++}
++
++static void
++run_fdt_levels (FpiDeviceGoodixTls53XD *self, const guint8 *ev, gsize len,
++                gboolean *advanced)
++{
++  FpDevice *dev = FP_DEVICE (self);
++  FpiSsm *ssm = fpi_ssm_new (dev, fdt_ssm_handler, SCAN_NUM);
++  guint8 *data = g_memdup2 (ev, len ? len : 1);   /* exact size for ASan */
++
++  g_ssm_state_seen = -1;
++  fpi_ssm_start (ssm, fdt_ssm_done);
++  g_assert_cmpint (g_ssm_state_seen, ==, 0);
++  self->fdt_ok = TRUE;
++  on_fdt_levels (dev, data, len, ssm, NULL);
++  /* next state -> advanced; fallback -> jump to SCAN_REG_ON, fdt_ok cleared */
++  *advanced = g_ssm_state_seen == 1;
++  fpi_ssm_mark_completed (ssm);   /* frees it */
++  g_free (data);
++}
++
++static void
++test_fdt_levels (void)
++{
++  FpiDeviceGoodixTls53XD *self = g_object_new (fpi_device_goodixtls53xd_get_type (), NULL);
++  guint8 ev[20] = { 0x01, 0x00, 0xff, 0x00 };
++  gboolean adv;
++
++  for (int c = 0; c < 8; c++)
++    {
++      ev[4 + 2 * c] = (340 + c) & 0xff;
++      ev[5 + 2 * c] = (340 + c) >> 8;
++    }
++  g_test_expect_message ("libfprint-goodixtls53xd", G_LOG_LEVEL_DEBUG, "*FDT rest levels*");
++  run_fdt_levels (self, ev, sizeof ev, &adv);
++  g_test_assert_expected_messages ();
++  g_assert_true (adv);
++  for (int c = 0; c < 8; c++)
++    g_assert_cmpuint (self->fdt_levels[c], ==, 340 + c);
++  g_assert_true (self->fdt_ok);
++
++  /* every truncation (and a wrong marker) falls back to polling and never
++   * reads past the end of the event */
++  for (gsize n = 0; n < sizeof ev; n++)
++    {
++      g_test_expect_message ("libfprint-goodixtls53xd", G_LOG_LEVEL_WARNING, "*unexpected event*");
++      run_fdt_levels (self, ev, n, &adv);
++      g_test_assert_expected_messages ();
++      g_assert_false (adv);
++      g_assert_false (self->fdt_ok);
++    }
++  ev[2] = 0x00;
++  g_test_expect_message ("libfprint-goodixtls53xd", G_LOG_LEVEL_WARNING, "*unexpected event*");
++  run_fdt_levels (self, ev, sizeof ev, &adv);
++  g_test_assert_expected_messages ();
++  g_assert_false (adv);
++
++  /* a longer event is fine */
++  guint8 big[64] = { 0 };
++  big[2] = 0xff;
++  g_test_expect_message ("libfprint-goodixtls53xd", G_LOG_LEVEL_DEBUG, "*FDT rest levels*");
++  run_fdt_levels (self, big, sizeof big, &adv);
++  g_test_assert_expected_messages ();
++  g_assert_true (adv);
++  /* The driver has no finalize(): its buffers are never freed when the
++   * device object goes away (known, harmless in practice: devices live as
++   * long as the daemon). Free them here so that LeakSanitizer stays useful. */
++  g_clear_pointer (&self->base, g_free);
++  g_clear_pointer (&self->cand, g_free);
++  g_clear_pointer (&self->frame, g_free);
++  g_clear_pointer (&self->residual, g_free);
++  g_clear_pointer (&self->best_residual, g_free);
++  g_clear_pointer (&self->best_img, g_free);
++  g_clear_pointer (&self->tmp_img, g_free);
++  g_clear_pointer (&self->best_raw, g_free);
++  g_object_unref (self);
++}
++
++/* --- base validation ----------------------------------------------------- */
++
++static void
++test_base_txoff_diff (void)
++{
++  Goodix53xdPix *a = g_new0 (Goodix53xdPix, GOODIX53XD_FRAME_SIZE);
++  Goodix53xdPix *b = g_new0 (Goodix53xdPix, GOODIX53XD_FRAME_SIZE);
++
++  for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i++)
++    a[i] = b[i] = 1000;
++  g_assert_cmpint (base_txoff_diff (a, b), ==, 0);
++
++  for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i++)
++    b[i] = 1005;
++  g_assert_cmpint (base_txoff_diff (a, b), ==, 5);
++  g_assert_cmpint (base_txoff_diff (b, a), ==, 5);    /* symmetric */
++
++  /* extreme values: no overflow, bounded by 0xfff */
++  for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i++)
++    {
++      a[i] = 0;
++      b[i] = 0xfff;
++    }
++  g_assert_cmpint (base_txoff_diff (a, b), ==, 0xfff);
++
++  /* the 2 px border is ignored */
++  for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i++)
++    a[i] = b[i] = 700;
++  for (int x = 0; x < GOODIX53XD_WIDTH; x++)
++    {
++      b[x] = 4000;
++      b[GOODIX53XD_WIDTH + x] = 4000;
++      b[(GOODIX53XD_HEIGHT - 1) * GOODIX53XD_WIDTH + x] = 4000;
++      b[(GOODIX53XD_HEIGHT - 2) * GOODIX53XD_WIDTH + x] = 4000;
++    }
++  for (int y = 0; y < GOODIX53XD_HEIGHT; y++)
++    {
++      b[y * GOODIX53XD_WIDTH] = 4000;
++      b[y * GOODIX53XD_WIDTH + 1] = 4000;
++      b[y * GOODIX53XD_WIDTH + GOODIX53XD_WIDTH - 1] = 4000;
++      b[y * GOODIX53XD_WIDTH + GOODIX53XD_WIDTH - 2] = 4000;
++    }
++  g_assert_cmpint (base_txoff_diff (a, b), ==, 0);
++  g_free (a);
++  g_free (b);
++}
++
++/* --- exposure control ----------------------------------------------------- */
++
++static void
++fill (Goodix53xdPix *f, int v)
++{
++  for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i++)
++    f[i] = v;
++}
++
++static void
++test_dac_adjust (void)
++{
++  FpiDeviceGoodixTls53XD self = { 0 };
++  Goodix53xdPix *base = g_new (Goodix53xdPix, GOODIX53XD_FRAME_SIZE);
++  Goodix53xdPix *img = g_new (Goodix53xdPix, GOODIX53XD_FRAME_SIZE);
++
++  self.base = base;
++  fill (base, 3000);
++  self.adj.slope = 74.0f;
++  self.adj.dac = 100;
++  self.adj.min = 50;
++  self.adj.max = 150;
++
++  /* in band (1100-2700 press mean): nothing moves */
++  fill (img, 1800);
++  for (int i = 0; i < 5; i++)
++    dac_adjust_after (&self, img);
++  g_assert_cmpint (self.adj.dac, ==, 100);
++  g_assert_false (self.adj.adjusting);
++
++  /* too bright: only reacts after 3 consecutive frames */
++  fill (img, 3300);
++  dac_adjust_after (&self, img);
++  dac_adjust_after (&self, img);
++  g_assert_cmpint (self.adj.dac, ==, 100);
++  dac_adjust_after (&self, img);
++  g_assert_true (self.adj.adjusting);
++  g_assert_cmpint (self.adj.dac, ==, 100 + MAX (1, (int) (MIN (300, 3300 - 2700) / 74.0f)));
++
++  /* back in band: stops adjusting */
++  fill (img, 1800);
++  dac_adjust_after (&self, img);
++  g_assert_false (self.adj.adjusting);
++
++  /* too dark */
++  self.adj.dac = 100;
++  fill (img, 500);
++  for (int i = 0; i < 3; i++)
++    dac_adjust_after (&self, img);
++  g_assert_cmpint (self.adj.dac, <, 100);
++  g_assert_cmpint (self.adj.dac, >=, self.adj.min);
++
++  /* clamped to the bounds, however long the saturation lasts */
++  fill (img, 3700);
++  for (int i = 0; i < 100; i++)
++    dac_adjust_after (&self, img);
++  g_assert_cmpint (self.adj.dac, ==, self.adj.max);
++  fill (img, 0);
++  for (int i = 0; i < 100; i++)
++    dac_adjust_after (&self, img);
++  g_assert_cmpint (self.adj.dac, ==, self.adj.min);
++
++  /* random frames against random bases: never out of bounds, never crash */
++  GRand *r = g_rand_new_with_seed (3);
++  for (int it = 0; it < 200; it++)
++    {
++      for (int i = 0; i < GOODIX53XD_FRAME_SIZE; i++)
++        {
++          base[i] = g_rand_int (r) & 0xfff;
++          img[i] = g_rand_int (r) & 0xfff;
++        }
++      dac_adjust_after (&self, img);
++      g_assert_cmpint (self.adj.dac, >=, self.adj.min);
++      g_assert_cmpint (self.adj.dac, <=, self.adj.max);
++    }
++  g_rand_free (r);
++  g_free (base);
++  g_free (img);
++}
++
++int
++main (int argc, char *argv[])
++{
++  g_test_init (&argc, &argv, NULL);
++
++  g_test_add_func ("/goodix53xd/cfg/template-checksum", test_template_checksum);
++  g_test_add_func ("/goodix53xd/cfg/set-reg", test_cfg_set_reg);
++  g_test_add_func ("/goodix53xd/otp/empty", test_otp_minimal);
++  g_test_add_func ("/goodix53xd/otp/first-block", test_otp_first_block);
++  g_test_add_func ("/goodix53xd/otp/full", test_otp_full);
++  g_test_add_func ("/goodix53xd/otp/exhaustive", test_otp_exhaustive);
++  g_test_add_func ("/goodix53xd/frame/decode", test_decode_frame);
++  g_test_add_func ("/goodix53xd/frame/mean", test_frame_mean);
++  g_test_add_func ("/goodix53xd/fdt/encode", test_fdt_encode);
++  g_test_add_func ("/goodix53xd/fdt/build", test_fdt_build);
++  g_test_add_func ("/goodix53xd/fdt/levels-event", test_fdt_levels);
++  g_test_add_func ("/goodix53xd/base/txoff-diff", test_base_txoff_diff);
++  g_test_add_func ("/goodix53xd/exposure/dac-adjust", test_dac_adjust);
++
++  return g_test_run ();
++}
+diff --git a/tests/goodix53xd/test-sigfm-decision.c b/tests/goodix53xd/test-sigfm-decision.c
+new file mode 100644
+index 0000000..9052d3e
+--- /dev/null
++++ b/tests/goodix53xd/test-sigfm-decision.c
+@@ -0,0 +1,139 @@
++/*
++ * Decision rule of the sigfm matcher (fpi_print_sigfm_decide): which score
++ * patterns accept, reject, or make the driver learn a pose. No I/O.
++ */
++
++#include <glib.h>
++
++#include "fpi-print.h"
++#include "fpi-device.h"
++
++static FpiMatchResult
++decide (const gint *s, guint n, guint enrolled, gboolean *learn)
++{
++  return fpi_print_sigfm_decide (s, n, enrolled, learn);
++}
++
++static void
++test_accept_reject (void)
++{
++  gboolean learn;
++
++  /* nothing: reject */
++  g_assert_cmpint (decide (NULL, 0, 0, &learn), ==, FPI_MATCH_FAIL);
++  {
++    const gint s[] = { 0, 0, 0, 0 };
++    g_assert_cmpint (decide (s, 4, 4, &learn), ==, FPI_MATCH_FAIL);
++    g_assert_false (learn);
++  }
++  /* one very good template (>= 970) is enough */
++  {
++    const gint s[] = { 0, 970, 0 };
++    g_assert_cmpint (decide (s, 3, 3, &learn), ==, FPI_MATCH_SUCCESS);
++  }
++  {
++    const gint s[] = { 0, 969, 0 };
++    g_assert_cmpint (decide (s, 3, 3, &learn), ==, FPI_MATCH_FAIL);
++  }
++  /* a chain of three >= 900 is enough, two are not */
++  {
++    const gint s[] = { 900, 905, 0, 899, 880 };
++    g_assert_cmpint (decide (s, 5, 5, &learn), ==, FPI_MATCH_FAIL);
++  }
++  {
++    const gint s[] = { 900, 905, 0, 899, 910 };
++    g_assert_cmpint (decide (s, 5, 5, &learn), ==, FPI_MATCH_SUCCESS);
++  }
++  /* worst impostor ever seen (913) alone, or twice, never passes */
++  {
++    const gint s[] = { 913, 913, 400 };
++    g_assert_cmpint (decide (s, 3, 3, &learn), ==, FPI_MATCH_FAIL);
++  }
++}
++
++static void
++test_errors (void)
++{
++  gboolean learn = TRUE;
++  const gint s[] = { 990, -1, 990 };
++
++  /* an enrolled template that could not be scored is an error, even when
++   * the others would accept */
++  g_assert_cmpint (decide (s, 3, 3, &learn), ==, FPI_MATCH_ERROR);
++  /* a failing LEARNED pose is ignored */
++  const gint l[] = { 100, 200, -1 };
++  g_assert_cmpint (decide (l, 3, 2, &learn), ==, FPI_MATCH_FAIL);
++  g_assert_false (learn);
++}
++
++static void
++test_learned_poses (void)
++{
++  gboolean learn;
++
++  /* chain of 3 made of 1 enrolled + 2 learned poses: accepted */
++  {
++    const gint s[] = { 920, 910, 905 };
++    g_assert_cmpint (decide (s, 3, 1, &learn), ==, FPI_MATCH_SUCCESS);
++  }
++  /* learned poses never anchor learning: only the enrolled scores count */
++  {
++    const gint s[] = { 100, 100, 990, 990 };
++    g_assert_cmpint (decide (s, 4, 2, &learn), ==, FPI_MATCH_SUCCESS);
++    g_assert_false (learn);
++  }
++}
++
++static void
++test_learning_rule (void)
++{
++  gboolean learn;
++
++  /* strong match anchored on two enrolled templates, not a duplicate */
++  {
++    const gint s[] = { 975, 901, 0 };
++    g_assert_cmpint (decide (s, 3, 3, &learn), ==, FPI_MATCH_SUCCESS);
++    g_assert_true (learn);
++  }
++  /* near duplicate (>= 990) is not learned again */
++  {
++    const gint s[] = { 991, 950, 0 };
++    decide (s, 3, 3, &learn);
++    g_assert_false (learn);
++  }
++  /* a single template is not enough: a lone strong score could be a collision */
++  {
++    const gint s[] = { 975, 0, 0 };
++    g_assert_cmpint (decide (s, 3, 3, &learn), ==, FPI_MATCH_SUCCESS);
++    g_assert_false (learn);
++  }
++  /* best below 970: no learning */
++  {
++    const gint s[] = { 960, 950, 940 };
++    g_assert_cmpint (decide (s, 3, 3, &learn), ==, FPI_MATCH_SUCCESS);
++    g_assert_false (learn);
++  }
++  /* a learned pose that is already a duplicate blocks learning */
++  {
++    const gint s[] = { 975, 901, 995 };
++    decide (s, 3, 2, &learn);
++    g_assert_false (learn);
++  }
++  /* a rejected attempt never learns */
++  {
++    const gint s[] = { 500, 500 };
++    g_assert_cmpint (decide (s, 2, 2, &learn), ==, FPI_MATCH_FAIL);
++    g_assert_false (learn);
++  }
++}
++
++int
++main (int argc, char *argv[])
++{
++  g_test_init (&argc, &argv, NULL);
++  g_test_add_func ("/sigfm/decision/accept-reject", test_accept_reject);
++  g_test_add_func ("/sigfm/decision/errors", test_errors);
++  g_test_add_func ("/sigfm/decision/learned", test_learned_poses);
++  g_test_add_func ("/sigfm/decision/learning-rule", test_learning_rule);
++  return g_test_run ();
++}
+diff --git a/tests/goodix53xd/test-sigfm.cpp b/tests/goodix53xd/test-sigfm.cpp
+new file mode 100644
+index 0000000..6df7029
+--- /dev/null
++++ b/tests/goodix53xd/test-sigfm.cpp
+@@ -0,0 +1,443 @@
++// Unit tests for the sigfm matcher (synthetic images only: no fingerprint
++// data is used anywhere in the test suite).
++//
++// Meant to be run under ASan/UBSan: see docs/TESTING.md.
++
++#include "sigfm/sigfm.h"
++
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <utility>
++#include <vector>
++
++static int g_failures;
++static int g_checks;
++
++#define CHECK(cond)                                                          \
++    do {                                                                     \
++        g_checks++;                                                          \
++        if (!(cond)) {                                                       \
++            g_failures++;                                                    \
++            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__,      \
++                         __LINE__, #cond);                                   \
++        }                                                                    \
++    } while (0)
++
++#define CHECK_MSG(cond, ...)                                                 \
++    do {                                                                     \
++        g_checks++;                                                          \
++        if (!(cond)) {                                                       \
++            g_failures++;                                                    \
++            std::fprintf(stderr, "%s:%d: CHECK failed: %s: ", __FILE__,      \
++                         __LINE__, #cond);                                   \
++            std::fprintf(stderr, __VA_ARGS__);                               \
++            std::fputc('\n', stderr);                                        \
++        }                                                                    \
++    } while (0)
++
++// Small deterministic PRNG (the test must not depend on libc rand()).
++struct Rng {
++    uint64_t s;
++    explicit Rng(uint64_t seed) : s(seed * 0x9E3779B97F4A7C15ull + 1) {}
++    uint32_t next()
++    {
++        s ^= s << 13;
++        s ^= s >> 7;
++        s ^= s << 17;
++        return static_cast<uint32_t>(s >> 16);
++    }
++    double uniform() { return (next() & 0xffffff) / 16777216.0; }
++};
++
++constexpr double kPi = 3.14159265358979323846;
++
++// Synthetic "finger": curved ridges of period ~9.5 px. The ridge phase is a
++// smooth random field (two low-frequency warps) so that the image has no
++// translation/rotation ambiguity, which pure parallel stripes would have.
++// `seed` selects the pattern; (angle, dx, dy) move the sampling grid, i.e.
++// the same pattern seen through a rotated / shifted window.
++static std::vector<SigfmPix> ridges(int w, int h, unsigned seed, double angle_deg = 0,
++                                    double dx = 0, double dy = 0, double warp_scale = 1.0,
++                                    double period = 9.5)
++{
++    Rng r(seed);
++    const double a0 = r.uniform() * kPi;
++    const double fx1 = (r.uniform() - 0.5) * 0.06, fy1 = (r.uniform() - 0.5) * 0.06;
++    const double fx2 = (r.uniform() - 0.5) * 0.11, fy2 = (r.uniform() - 0.5) * 0.11;
++    const double p1 = r.uniform() * 2 * kPi, p2 = r.uniform() * 2 * kPi;
++    const double c = std::cos(angle_deg * kPi / 180), s = std::sin(angle_deg * kPi / 180);
++    std::vector<SigfmPix> out(static_cast<size_t>(w) * h);
++    for (int y = 0; y < h; y++) {
++        for (int x = 0; x < w; x++) {
++            // window coordinates -> pattern coordinates
++            const double u = (x - w / 2.0) * c - (y - h / 2.0) * s + w / 2.0 + dx;
++            const double v = (x - w / 2.0) * s + (y - h / 2.0) * c + h / 2.0 + dy;
++            const double warp = warp_scale * (2.6 * std::sin(fx1 * u * 20 + fy1 * v * 20 + p1) +
++                                1.6 * std::sin(fx2 * u * 20 + fy2 * v * 20 + p2));
++            const double ph = 2 * kPi * (u * std::cos(a0) + v * std::sin(a0)) / period + warp;
++            out[static_cast<size_t>(y) * w + x] =
++                static_cast<SigfmPix>(std::lround(127.5 + 110 * std::sin(ph)));
++        }
++    }
++    return out;
++}
++
++static std::vector<SigfmPix> noise(int w, int h, unsigned seed)
++{
++    Rng r(seed);
++    std::vector<SigfmPix> out(static_cast<size_t>(w) * h);
++    for (auto& p : out)
++        p = static_cast<SigfmPix>(r.next() & 0xff);
++    return out;
++}
++
++constexpr int W = 52, H = 68; // size of a preprocessed 53xd capture
++
++static SigfmImgInfo* extract(const std::vector<SigfmPix>& v, int w = W, int h = H)
++{
++    return sigfm_extract(v.data(), w, h);
++}
++
++static void test_self_match()
++{
++    auto a = ridges(W, H, 1);
++    SigfmImgInfo* i = extract(a);
++    CHECK(i != nullptr);
++    if (!i)
++        return;
++    const int s = sigfm_match_score(i, i);
++    CHECK_MSG(s >= 900, "self score %d", s);
++    sigfm_free_info(i);
++}
++
++static void test_shift_rotation_match()
++{
++    auto base = ridges(W, H, 2);
++    SigfmImgInfo* b = extract(base);
++    struct { double deg, dx, dy; } cases[] = {{0, 4, 0}, {0, 0, -5}, {6, 0, 0}, {-9, 3, 2}};
++    for (auto& c : cases) {
++        auto moved = ridges(W, H, 2, c.deg, c.dx, c.dy);
++        SigfmImgInfo* m = extract(moved);
++        const int s = sigfm_match_score(m, b);
++        CHECK_MSG(s >= 700, "rot %.0f shift (%.0f,%.0f): score %d", c.deg, c.dx, c.dy, s);
++        sigfm_free_info(m);
++    }
++    sigfm_free_info(b);
++}
++
++static void test_unrelated_rejected()
++{
++    auto base = ridges(W, H, 3);
++    SigfmImgInfo* b = extract(base);
++    for (unsigned seed = 100; seed < 106; seed++) {
++        auto other = ridges(W, H, seed);
++        SigfmImgInfo* o = extract(other);
++        const int s = sigfm_match_score(o, b);
++        // A decision needs >= 900 on several templates (or >= 970): an
++        // unrelated pattern must stay far below.
++        CHECK_MSG(s < 500, "unrelated ridges seed %u: score %d", seed, s);
++        sigfm_free_info(o);
++    }
++    for (unsigned seed = 1; seed < 4; seed++) {
++        auto n = noise(W, H, seed);
++        SigfmImgInfo* o = extract(n);
++        const int s = sigfm_match_score(o, b);
++        CHECK_MSG(s < 300, "noise seed %u: score %d", seed, s);
++        sigfm_free_info(o);
++    }
++    sigfm_free_info(b);
++}
++
++static void test_serialization()
++{
++    auto a = ridges(W, H, 4);
++    SigfmImgInfo* i = extract(a);
++    int len = 0;
++    unsigned char* raw = sigfm_serialize_binary(i, &len);
++    CHECK(raw != nullptr);
++    CHECK(len > W * H);
++    SigfmImgInfo* j = sigfm_deserialize_binary(raw, len);
++    CHECK(j != nullptr);
++    if (j) {
++        CHECK(sigfm_keypoints_count(i) == sigfm_keypoints_count(j));
++        int len2 = 0;
++        unsigned char* raw2 = sigfm_serialize_binary(j, &len2);
++        CHECK(len2 == len);
++        CHECK(len2 == len && std::memcmp(raw, raw2, len) == 0);
++        std::free(raw2);
++        CHECK(sigfm_match_score(i, j) == sigfm_match_score(i, i));
++        sigfm_free_info(j);
++    }
++    SigfmImgInfo* c = sigfm_copy_info(i);
++    CHECK(c != nullptr);
++    if (c) {
++        CHECK(sigfm_match_score(c, i) == sigfm_match_score(i, i));
++        sigfm_free_info(c);
++    }
++    std::free(raw);
++    sigfm_free_info(i);
++}
++
++// Garbage / truncated serialized data must be rejected, not crash or read
++// out of bounds (the learned-pose store is read back from disk).
++static void test_deserialize_garbage()
++{
++    auto a = ridges(W, H, 5);
++    SigfmImgInfo* i = extract(a);
++    int len = 0;
++    unsigned char* raw = sigfm_serialize_binary(i, &len);
++
++    CHECK(sigfm_deserialize_binary(raw, 0) == nullptr);
++    for (int cut : {1, 3, 4, 8, 11, 12, 13, 100, len / 2, len - 5, len - 4, len - 1}) {
++        if (cut >= len)
++            continue;
++        SigfmImgInfo* t = sigfm_deserialize_binary(raw, cut);
++        CHECK_MSG(t == nullptr, "truncated to %d of %d bytes accepted", cut, len);
++        sigfm_free_info(t);
++    }
++
++    // Corrupt the header (type, rows, cols) in various ways.
++    struct { int type, rows, cols; } bad[] = {
++        {5, -1, 10}, {5, 10, -1}, {5, 0, 0}, {5, 1 << 30, 1 << 30}, {5, 65535, 65535},
++        {1234567, 10, 10}, {-1, 10, 10}, {0, 52, 68}, {5, 52, 69}, {5, 53, 68},
++    };
++    for (auto& b : bad) {
++        std::vector<unsigned char> m(raw, raw + len);
++        std::memcpy(&m[0], &b.type, 4);
++        std::memcpy(&m[4], &b.rows, 4);
++        std::memcpy(&m[8], &b.cols, 4);
++        SigfmImgInfo* t = sigfm_deserialize_binary(m.data(), static_cast<int>(m.size()));
++        CHECK_MSG(t == nullptr, "bad header type=%d rows=%d cols=%d accepted", b.type, b.rows, b.cols);
++        sigfm_free_info(t);
++    }
++
++    // Random bytes.
++    Rng r(77);
++    for (int k = 0; k < 200; k++) {
++        std::vector<unsigned char> m(r.next() % 600);
++        for (auto& c : m)
++            c = static_cast<unsigned char>(r.next());
++        SigfmImgInfo* t = sigfm_deserialize_binary(m.data(), static_cast<int>(m.size()));
++        sigfm_free_info(t); // either nullptr or a valid object: must not crash
++    }
++    std::free(raw);
++    sigfm_free_info(i);
++}
++
++static void test_match_many()
++{
++    const int n = 5;
++    std::vector<SigfmImgInfo*> tpl;
++    for (int k = 0; k < n; k++) {
++        // some similar to the probe, some not
++        auto img = (k % 2 == 0) ? ridges(W, H, 6, 0, 2.0 * k, 0) : ridges(W, H, 200 + k);
++        tpl.push_back(extract(img));
++    }
++    auto probe = ridges(W, H, 6, 3, 1, 1);
++    SigfmImgInfo* p = extract(probe);
++
++    int scores[n];
++    sigfm_match_many(tpl.data(), n, p, scores);
++    for (int k = 0; k < n; k++) {
++        const int one = sigfm_match_score(tpl[k], p);
++        const int rev = sigfm_match_score(p, tpl[k]);
++        CHECK_MSG(scores[k] == one, "match_many[%d]=%d, match_score(tpl,probe)=%d", k, scores[k], one);
++        CHECK_MSG(scores[k] == rev, "match_many[%d]=%d, match_score(probe,tpl)=%d", k, scores[k], rev);
++    }
++    CHECK(scores[0] >= 600);
++
++    // n == 0 must be a no-op
++    sigfm_match_many(tpl.data(), 0, p, scores);
++
++    // Mixed sizes: match_many must not crash on templates of another size
++    auto small = ridges(20, 20, 9);
++    SigfmImgInfo* sm = extract(small, 20, 20);
++    SigfmImgInfo* mixed[] = {tpl[0], sm};
++    int ms[2];
++    sigfm_match_many(mixed, 2, p, ms);
++    CHECK(ms[0] == scores[0]);
++    CHECK(ms[1] <= 1000);
++
++    sigfm_free_info(sm);
++    sigfm_free_info(p);
++    for (auto* t : tpl)
++        sigfm_free_info(t);
++}
++
++// Degenerate inputs: no crash, no UB; the result is "no match" or an error.
++static void test_degenerate()
++{
++    std::vector<SigfmPix> zero(W * H, 0), flat(W * H, 128), full(W * H, 255);
++    for (auto* v : {&zero, &flat, &full}) {
++        SigfmImgInfo* i = extract(*v);
++        CHECK(i != nullptr);
++        if (!i)
++            continue;
++        CHECK(sigfm_keypoints_count(i) == 0);
++        auto ok = ridges(W, H, 7);
++        SigfmImgInfo* o = extract(ok);
++        const int s = sigfm_match_score(i, o);
++        CHECK_MSG(s <= 100, "constant image scored %d", s);
++        CHECK(sigfm_match_score(o, i) <= 100);
++        CHECK(sigfm_match_score(i, i) <= 100);
++        sigfm_free_info(o);
++        sigfm_free_info(i);
++    }
++
++    // Tiny sizes (smaller than a matching block, a Gaussian kernel or a
++    // Sobel window).
++    for (int w : {1, 2, 3, 5, 8, 20}) {
++        for (int h : {1, 2, 3, 5, 8, 20}) {
++            auto img = ridges(w, h, 8);
++            SigfmImgInfo* i = sigfm_extract(img.data(), w, h);
++            if (!i)
++                continue;
++            SigfmImgInfo* big = extract(ridges(W, H, 8));
++            (void) sigfm_match_score(i, big);
++            (void) sigfm_match_score(big, i);
++            (void) sigfm_match_score(i, i);
++            int n = 0;
++            free(sigfm_serialize_binary(i, &n));
++            sigfm_free_info(big);
++            sigfm_free_info(i);
++        }
++    }
++
++    // Invalid arguments
++    for (auto wh : {std::make_pair(0, 0), std::make_pair(-3, 5), std::make_pair(5, -3)}) {
++        // either refused or an empty/unusable info; never a crash
++        SigfmImgInfo* e = sigfm_extract(zero.data(), wh.first, wh.second);
++        if (e) {
++            CHECK(sigfm_match_score(e, e) <= 0);
++            int n = 0;
++            std::free(sigfm_serialize_binary(e, &n));
++        }
++        sigfm_free_info(e);
++    }
++    CHECK(sigfm_match_score(nullptr, nullptr) < 0);
++    SigfmImgInfo* i = extract(ridges(W, H, 9));
++    CHECK(sigfm_match_score(i, nullptr) < 0);
++    CHECK(sigfm_match_score(nullptr, i) < 0);
++    sigfm_free_info(i);
++    sigfm_free_info(nullptr);
++}
++
++static void test_quality()
++{
++    // ridges: reasonable quality; flat: 0; noise: low
++    auto r = ridges(W, H, 10, 0, 0, 0, 0.0); // plain stripes
++    const int qr = sigfm_quality_8u(r.data(), W, H);
++    CHECK_MSG(qr >= 30 && qr <= 100, "ridge quality %d", qr);
++    std::vector<SigfmPix> flat(W * H, 90);
++    CHECK(sigfm_quality_8u(flat.data(), W, H) == 0);
++    auto n = noise(W, H, 5);
++    const int qn = sigfm_quality_8u(n.data(), W, H);
++    CHECK_MSG(qn >= 0 && qn <= 100 && qn < qr, "noise quality %d vs ridges %d", qn, qr);
++}
++
++static void test_clahe()
++{
++    auto r = ridges(W, H, 11);
++    sigfm_clahe_8u(r.data(), W, H);
++    std::vector<SigfmPix> flat(W * H, 7);
++    sigfm_clahe_8u(flat.data(), W, H);
++    std::vector<SigfmPix> tiny(3 * 3, 7);
++    sigfm_clahe_8u(tiny.data(), 3, 3);
++}
++
++// Raw sensor residual (float, 64x80) -> 8-bit image (52x68, crop 6).
++static void test_preprocess()
++{
++    const int w = 64, h = 80, crop = 6, ow = w - 2 * crop, oh = h - 2 * crop;
++    // ridges as a residual: zero mean, +-300 counts
++    auto img = ridges(w, h, 12);
++    std::vector<float> res(w * h);
++    for (int i = 0; i < w * h; i++)
++        res[i] = (img[i] - 127.5f) * 2.5f;
++    std::vector<SigfmPix> out(ow * oh, 0xCD);
++    const int q = sigfm_preprocess_residual(res.data(), w, h, crop, out.data());
++    CHECK_MSG(q > 0 && q <= 100, "ridge residual quality %d", q);
++
++    // The output must be fully written and not constant.
++    int mn = 255, mx = 0;
++    for (auto p : out) {
++        mn = std::min<int>(mn, p);
++        mx = std::max<int>(mx, p);
++    }
++    CHECK(mx - mn > 100);
++
++    // The preprocessed image matches a shifted capture of the same pattern
++    // and not another pattern.
++    auto img2 = ridges(w, h, 12, 0, 3, 2);
++    std::vector<float> res2(w * h);
++    for (int i = 0; i < w * h; i++)
++        res2[i] = (img2[i] - 127.5f) * 2.5f;
++    std::vector<SigfmPix> out2(ow * oh);
++    CHECK(sigfm_preprocess_residual(res2.data(), w, h, crop, out2.data()) > 0);
++    auto img3 = ridges(w, h, 13);
++    std::vector<float> res3(w * h);
++    for (int i = 0; i < w * h; i++)
++        res3[i] = (img3[i] - 127.5f) * 2.5f;
++    std::vector<SigfmPix> out3(ow * oh);
++    sigfm_preprocess_residual(res3.data(), w, h, crop, out3.data());
++    SigfmImgInfo *a = sigfm_extract(out.data(), ow, oh), *b = sigfm_extract(out2.data(), ow, oh),
++                 *c = sigfm_extract(out3.data(), ow, oh);
++    const int same = sigfm_match_score(a, b), diff = sigfm_match_score(a, c);
++    CHECK_MSG(same >= 600, "same pattern after preprocessing: %d", same);
++    CHECK_MSG(diff < 500, "other pattern after preprocessing: %d", diff);
++    sigfm_free_info(a);
++    sigfm_free_info(b);
++    sigfm_free_info(c);
++
++    // Degenerate residuals: zeros, constant, huge, NaN, Inf. Output buffer
++    // must stay in bounds (canary after the buffer).
++    struct { const char* name; float v; } fills[] = {
++        {"zero", 0}, {"const", 123.f}, {"huge", 3e38f}, {"nan", NAN}, {"inf", INFINITY},
++    };
++    for (auto& f : fills) {
++        std::vector<float> d(w * h, f.v);
++        std::vector<SigfmPix> o(ow * oh + 16, 0xA5);
++        const int qq = sigfm_preprocess_residual(d.data(), w, h, crop, o.data());
++        CHECK_MSG(qq >= 0 && qq <= 100, "%s residual: quality %d", f.name, qq);
++        bool canary = true;
++        for (int k = 0; k < 16; k++)
++            canary &= o[ow * oh + k] == 0xA5;
++        CHECK_MSG(canary, "%s residual: wrote past the output buffer", f.name);
++    }
++
++    // Crop too large for the image: rejected with quality 0, nothing written.
++    {
++        std::vector<float> d(10 * 10, 1.f);
++        std::vector<SigfmPix> o(64, 0xA5);
++        CHECK(sigfm_preprocess_residual(d.data(), 10, 10, 5, o.data()) == 0);
++        CHECK(sigfm_preprocess_residual(d.data(), 10, 10, 1, o.data()) >= 0);
++    }
++    // Sizes smaller than the filter kernels
++    for (int s : {1, 2, 4, 9, 16}) {
++        std::vector<float> d(s * s);
++        for (int i = 0; i < s * s; i++)
++            d[i] = static_cast<float>(i % 7) - 3;
++        std::vector<SigfmPix> o(s * s);
++        const int qq = sigfm_preprocess_residual(d.data(), s, s, 0, o.data());
++        CHECK(qq >= 0 && qq <= 100);
++    }
++}
++
++int main()
++{
++    test_self_match();
++    test_shift_rotation_match();
++    test_unrelated_rejected();
++    test_serialization();
++    test_deserialize_garbage();
++    test_match_many();
++    test_degenerate();
++    test_quality();
++    test_clahe();
++    test_preprocess();
++    std::printf("test-sigfm: %d checks, %d failures\n", g_checks, g_failures);
++    return g_failures ? 1 : 0;
++}
 -- 
 2.47.3
 

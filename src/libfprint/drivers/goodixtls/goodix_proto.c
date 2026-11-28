@@ -47,7 +47,8 @@ void goodix_encode_pack(guint8 flags, guint8 *payload, guint16 payload_len,
   pack->length = GUINT16_TO_LE(payload_len);
   (*data)[sizeof(GoodixPack)] = goodix_calc_checksum(*data, sizeof(GoodixPack));
 
-  memcpy(*data + sizeof(GoodixPack) + sizeof(guint8), payload, payload_len);
+  if (payload_len)  /* memcpy(NULL, 0) is undefined */
+    memcpy(*data + sizeof(GoodixPack) + sizeof(guint8), payload, payload_len);
 }
 
 void goodix_encode_protocol(guint8 cmd, guint8 *payload, guint16 payload_len,
@@ -66,7 +67,8 @@ void goodix_encode_protocol(guint8 cmd, guint8 *payload, guint16 payload_len,
   protocol->cmd = cmd;
   protocol->length = GUINT16_TO_LE(payload_len + sizeof(guint8));
 
-  memcpy(*data + sizeof(GoodixProtocol), payload, payload_len);
+  if (payload_len)  /* memcpy(NULL, 0) is undefined */
+    memcpy(*data + sizeof(GoodixProtocol), payload, payload_len);
 
   if (calc_checksum)
     (*data)[sizeof(GoodixProtocol) + payload_len] =
@@ -106,6 +108,10 @@ gboolean goodix_decode_protocol(guint8 *data, guint32 data_len, guint8 *cmd,
 
   if (data_len < sizeof(GoodixProtocol) + sizeof(guint8)) return FALSE;
 
+  /* The length field counts the checksum byte: 0 is invalid (and would
+   * wrap to 65535 below). */
+  if (GUINT16_FROM_LE(protocol->length) < sizeof(guint8)) return FALSE;
+
   length = GUINT16_FROM_LE(protocol->length) - sizeof(guint8);
 
   if (data_len < length + sizeof(GoodixProtocol) + sizeof(guint8)) return FALSE;
@@ -113,8 +119,10 @@ gboolean goodix_decode_protocol(guint8 *data, guint32 data_len, guint8 *cmd,
   *cmd = protocol->cmd;
   *payload = g_memdup(data + sizeof(GoodixProtocol), length);
   *payload_len = length;
+  /* The sum is a byte: compare as a byte (as an int, 0xaa - sum is negative
+   * whenever sum > 0xaa and never equals the checksum byte). */
   *valid_checksum =
-      0xaa - goodix_calc_checksum(data, sizeof(GoodixProtocol) + length) ==
+      (guint8) (0xaa - goodix_calc_checksum(data, sizeof(GoodixProtocol) + length)) ==
       data[sizeof(GoodixProtocol) + length];
   *valid_null_checksum =
       GOODIX_NULL_CHECKSUM == data[sizeof(GoodixProtocol) + length];

@@ -1,0 +1,30 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates build-essential meson ninja-build git pkg-config \
+            libglib2.0-dev libgusb-dev libgudev-1.0-dev libpixman-1-dev \
+            libnss3-dev libcairo2-dev libssl-dev libopencv-dev
+      - uses: actions/checkout@v4
+      - name: Git settings
+        run: |
+          git config --global safe.directory '*'
+          git config --global user.name ci
+          git config --global user.email ci@localhost
+      - name: Build and test
+        run: tools/run-tests.sh plain
+      - name: Build and test (ASan + UBSan)
+        run: tools/run-tests.sh asan
+      - name: Patch matches src/
+        run: tools/make-patch.sh --check

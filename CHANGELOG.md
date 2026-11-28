@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Automated tests (`tools/run-tests.sh`, GitHub Actions workflow), see
+  docs/TESTING.md.
+
+### Fixed (found by the tests, sanitizers)
+
+- `goodix_receive_preset_psk_read`: a PSK length near 2^32 in a device reply
+  wrapped the length check and made the callback read out of bounds.
+- `goodix_receive_pack`: a TLS data message shorter than 9 bytes underflowed
+  the payload length.
+- `goodix_decode_protocol`: a length field of 0 wrapped to 65535; the
+  checksum comparison could never succeed when the byte sum exceeded 0xaa.
+- `goodix_receive_reset`: unaligned 16-bit load; `memcpy(NULL, 0)` in the
+  encoders.
+- `sigfm_deserialize_binary`: truncated or corrupted data was read past the
+  end of the buffer, and a huge size in the header allocated what it asked
+  for. `sigfm_extract` leaked its result when OpenCV threw.
+
 ## 2026-11-28
 
 ### Fixed

@@ -287,7 +287,7 @@ install.sh                  build / install / uninstall / status
 src/                        driver source (libfprint files, final version)
 patches/                    the same, as one patch for install.sh
 pam/                        PAM examples (KDE lock screen, SDDM)
-docs/                       firmware, PAM, how it works
+docs/                       firmware, PAM, how it works, tests
 tools/fp-report.sh          success rate from the fprintd log
 tools/make-patch.sh         regenerate / check the patch from src/
 CHANGELOG.md                what changed in each update

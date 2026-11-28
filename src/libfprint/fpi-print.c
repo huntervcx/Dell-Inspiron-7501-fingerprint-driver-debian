@@ -407,18 +407,22 @@ fpi_print_sigfm_best_score (FpPrint * template, FpPrint * print)
   return best;
 }
 
+/**
+ * fpi_print_sigfm_decide:
+ * @scores: scores of the probe against the enrolled templates, then against
+ *   the learned poses
+ * @n: total number of scores
+ * @enrolled: how many of them are enrolled templates (the first ones)
+ * @learn: (out): whether the probe should be stored as a learned pose
+ *
+ * The decision rule of fpi_print_sigfm_match(), free of any I/O so that it
+ * can be tested: see the comments there. Returns #FPI_MATCH_ERROR if an
+ * enrolled template could not be scored (negative score).
+ */
 FpiMatchResult
-fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
-                     gint score_threshold, GError ** error)
+fpi_print_sigfm_decide (const gint *scores, guint n, guint enrolled,
+                        gboolean *learn)
 {
-  if (template->type != FPI_PRINT_SIGFM)
-    {
-      *error = fpi_device_error_new_msg (
-        FP_DEVICE_ERROR_NOT_SUPPORTED,
-        "Cannot call sigfm match with non-sigfm print data, type was %d",
-        template->type);
-      return FPI_MATCH_ERROR;
-    }
   /* Two-criteria decision:
    *   - a genuine finger matches a CHAIN of overlapping templates: 3 or more
    *     templates >= 900, or one near-perfect match >= 970 when only one
@@ -433,6 +437,51 @@ fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
   const gint chain_score = 900;
   const gint chain_count = 3;
 
+  gint best = 0;          /* enrolled only: anchors learning */
+  gint chained = 0;
+  gint all_best = 0;      /* enrolled + learned: used for the decision */
+  gint all_chained = 0;
+
+  *learn = FALSE;
+  for (guint i = 0; i < n; i++)
+    {
+      if (i < enrolled && scores[i] < 0)
+        return FPI_MATCH_ERROR;
+      fp_dbg ("sigfm %s %d", i < enrolled ? "score" : "learned score",
+              scores[i]);
+      all_best = MAX (all_best, scores[i]);
+      all_chained += scores[i] >= chain_score;
+      if (i < enrolled)
+        {
+          best = all_best;
+          chained = all_chained;
+        }
+    }
+  fp_dbg ("sigfm decision: best=%d chained=%d (rule: >=%d or %d x >=%d)",
+          best, chained, strict_single, chain_count, chain_score);
+  fp_dbg ("sigfm decision with %u learned: best=%d chained=%d",
+          n > enrolled ? n - enrolled : 0, all_best, all_chained);
+
+  if (best >= LEARN_BEST && chained >= LEARN_CHAIN && all_best < LEARN_DUPLICATE)
+    *learn = TRUE;
+
+  if (all_best >= strict_single || all_chained >= chain_count)
+    return FPI_MATCH_SUCCESS;
+  return FPI_MATCH_FAIL;
+}
+
+FpiMatchResult
+fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
+                     gint score_threshold, GError ** error)
+{
+  if (template->type != FPI_PRINT_SIGFM)
+    {
+      *error = fpi_device_error_new_msg (
+        FP_DEVICE_ERROR_NOT_SUPPORTED,
+        "Cannot call sigfm match with non-sigfm print data, type was %d",
+        template->type);
+      return FPI_MATCH_ERROR;
+    }
   SigfmImgInfo * against = g_ptr_array_index (print->prints, 0);
   const guint enrolled = template->prints->len;
   g_autofree char *path = learned_path (template);
@@ -456,41 +505,18 @@ fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
   for (guint i = enrolled; i < infos->len; i++)
     sigfm_free_info (g_ptr_array_index (infos, i));
 
-  gint best = 0;          /* enrolled only: anchors learning */
-  gint chained = 0;
-  gint all_best = 0;      /* enrolled + learned: used for the decision */
-  gint all_chained = 0;
-  for (guint i = 0; i < infos->len; i++)
+  gboolean learn = FALSE;
+  FpiMatchResult result = fpi_print_sigfm_decide (scores, infos->len, enrolled,
+                                                  &learn);
+  if (result == FPI_MATCH_ERROR)
     {
-      if (i < enrolled && scores[i] < 0)
-        {
-          *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
-                                             "error in sigfm_match_score");
-          return FPI_MATCH_ERROR;
-        }
-      fp_dbg ("sigfm %s %d/%d", i < enrolled ? "score" : "learned score",
-              scores[i], score_threshold);
-      all_best = MAX (all_best, scores[i]);
-      all_chained += scores[i] >= chain_score;
-      if (i < enrolled)
-        {
-          best = all_best;
-          chained = all_chained;
-        }
+      *error = fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
+                                         "error in sigfm_match_score");
+      return FPI_MATCH_ERROR;
     }
-  fp_dbg ("sigfm decision: best=%d chained=%d (rule: >=%d or %d x >=%d)",
-          best, chained, strict_single, chain_count, chain_score);
-  fp_dbg ("sigfm decision with %u learned: best=%d chained=%d",
-          learned->len, all_best, all_chained);
-
-  if (best >= LEARN_BEST && chained >= LEARN_CHAIN && all_best < LEARN_DUPLICATE)
+  if (learn)
     learned_add (path, learned, against);
-
-  best = all_best;
-  chained = all_chained;
-  if (best >= strict_single || chained >= chain_count)
-    return FPI_MATCH_SUCCESS;
-  return FPI_MATCH_FAIL;
+  return result;
 }
 
 /**
