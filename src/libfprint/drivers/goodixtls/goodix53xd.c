@@ -59,6 +59,8 @@
 #include "goodix.h"
 #include "goodix_proto.h"
 #include "goodix53xd.h"
+#include <openssl/ssl.h>
+#include "goodixtls.h"
 #include "sigfm/sigfm.h"
 
 #include <math.h>
@@ -111,6 +113,23 @@
  * elastic verification, impostors score 0 even without any filter. */
 #define GOODIX53XD_QUALITY_MIN 38
 
+/* TLS pairing key. By default the all-zero key written by the goodix-fp-dump
+ * flashing tool. A sensor that is still paired with Windows uses a random
+ * key; once recovered (tools/recover-windows-psk.py, docs/WINDOWS.md) it is
+ * read from this file: 64 hex digits on the first line (other lines are
+ * ignored). GOODIX53XD_PSK_FILE overrides the path. */
+#define GOODIX53XD_PSK_FILE "/etc/goodix538d/psk"
+#define GOODIX53XD_PSK_LEN 32
+/* Where the Windows-sealed copy of the key is saved when the sensor does not
+ * use our key (fprintd's state directory, root only). */
+#define GOODIX53XD_STATE_DIR "/var/lib/fprint/goodix538d"
+/* Pairing data stored on the sensor by the Windows driver: the key sealed
+ * with DPAPI, and the SHA-256 of the key (what ACTIVATE_CHECK_PSK reads). */
+#define GOODIX53XD_PSK_SEALED_FLAGS 0xbb010002
+static const guint8 dpapi_blob_prefix[] = {
+    0x01, 0x00, 0x00, 0x00, 0xd0, 0x8c, 0x9d, 0xdf, 0x01, 0x15,
+    0xd1, 0x11, 0x8c, 0x7a, 0x00, 0xc0, 0x4f, 0xc2, 0x97, 0xeb};
+
 
 
 typedef unsigned short Goodix53xdPix;
@@ -149,6 +168,11 @@ struct _FpiDeviceGoodixTls53XD {
   gboolean active;
   gboolean scanning;
   gboolean resuming;  /* re-activation after system suspend */
+  guint8 psk[GOODIX53XD_PSK_LEN];      /* TLS key in use */
+  guint8 psk_hash[GOODIX53XD_PSK_LEN]; /* its SHA-256, as stored on the sensor */
+  guint8 dev_psk_hash[GOODIX53XD_PSK_LEN];
+  gboolean psk_from_file;
+  gboolean psk_mismatch;  /* the sensor holds another key */
   gboolean first_capture; /* 1st image of a TLS session uses flags 0x01 */
 
   int cal_phase;
@@ -195,6 +219,7 @@ enum activate_states {
     ACTIVATE_NOP,
     ACTIVATE_CHECK_FW_VER,
     ACTIVATE_CHECK_PSK,
+    ACTIVATE_READ_SEALED_PSK, /* only when the sensor holds another key */
     ACTIVATE_RESET,
     ACTIVATE_OTP,
     ACTIVATE_SET_MCU_IDLE,
@@ -283,22 +308,147 @@ static void check_preset_psk_read(FpDevice *dev, gboolean success,
     return;
   }
 
-  if (length != sizeof(goodix_53xd_psk_0)) {
+  if (length != GOODIX53XD_PSK_LEN) {
     g_set_error(&error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
                 "Invalid device PSK: 0x%s", psk_str);
     fpi_ssm_mark_failed(user_data, error);
     return;
   }
 
-  if (memcmp(psk, goodix_53xd_psk_0, sizeof(goodix_53xd_psk_0))) {
-    g_set_error(&error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                "Invalid device PSK: 0x%s", psk_str);
-    fpi_ssm_mark_failed(user_data, error);
-    return;
-  }
-
-  fpi_ssm_next_state(user_data);
+  FpiDeviceGoodixTls53XD* self = FPI_DEVICE_GOODIXTLS53XD(dev);
+  memcpy(self->dev_psk_hash, psk, GOODIX53XD_PSK_LEN);
+  self->psk_mismatch = memcmp(psk, self->psk_hash, GOODIX53XD_PSK_LEN) != 0;
+  if (self->psk_mismatch || g_getenv("GOODIX53XD_READ_SEALED_PSK"))
+    fpi_ssm_next_state(user_data);  /* ACTIVATE_READ_SEALED_PSK */
+  else
+    fpi_ssm_jump_to_state(user_data, ACTIVATE_RESET);
 }
+
+static gboolean save_state_file(const char* name, const guint8* data, gsize len)
+{
+  g_autofree char* path = g_build_filename(GOODIX53XD_STATE_DIR, name, NULL);
+  g_autoptr(GError) error = NULL;
+  gboolean ok;
+
+  if (g_mkdir_with_parents(GOODIX53XD_STATE_DIR, 0700) != 0) {
+    fp_warn("cannot create %s", GOODIX53XD_STATE_DIR);
+    return FALSE;
+  }
+  G_GNUC_BEGIN_IGNORE_DEPRECATIONS  /* needs GLib >= 2.66 */
+  ok = g_file_set_contents_full(path, (const gchar*) data, len,
+                                G_FILE_SET_CONTENTS_CONSISTENT, 0600, &error);
+  G_GNUC_END_IGNORE_DEPRECATIONS
+  if (!ok)
+    fp_warn("cannot write %s: %s", path, error->message);
+  return ok;
+}
+
+static void on_sealed_psk(FpDevice* dev, gboolean success, guint32 flags,
+                          guint8* data, guint16 length, gpointer ssm,
+                          GError* error)
+{
+  FpiDeviceGoodixTls53XD* self = FPI_DEVICE_GOODIXTLS53XD(dev);
+  gboolean saved = FALSE;
+
+  if (error)
+    fp_warn("reading the sealed pairing key failed: %s", error->message);
+  else if (!success || flags != GOODIX53XD_PSK_SEALED_FLAGS)
+    fp_dbg("no sealed pairing key on the sensor (status %d, flags 0x%08x)",
+           success, flags);
+  else if (length < sizeof dpapi_blob_prefix + 20 ||
+           memcmp(data, dpapi_blob_prefix, sizeof dpapi_blob_prefix))
+    fp_dbg("sealed pairing data is not a Windows DPAPI blob (%u bytes)", length);
+  else {
+    fp_info("the sensor holds a Windows-sealed pairing key (%u bytes)", length);
+    saved = save_state_file("windows-sealed-psk.bin", data, length) &&
+            save_state_file("windows-psk-hash.bin", self->dev_psk_hash,
+                            GOODIX53XD_PSK_LEN);
+  }
+  g_clear_error(&error);
+
+  if (!self->psk_mismatch) {
+    fpi_ssm_next_state(ssm);
+    return;
+  }
+  if (saved)
+    fp_warn("The sensor is paired with Windows. To use it from both Windows and "
+            "Linux, recover the Windows key with tools/recover-windows-psk.py "
+            "(see docs/WINDOWS.md); the sealed key was saved to "
+            GOODIX53XD_STATE_DIR "/windows-sealed-psk.bin. Or flash the sensor "
+            "for Linux only (docs/FIRMWARE.md).");
+  else
+    fp_warn("The sensor is paired with another key than %s. Flash it "
+            "(docs/FIRMWARE.md) or provide its key in %s.",
+            self->psk_from_file ? "the one in the key file" : "the default one",
+            GOODIX53XD_PSK_FILE);
+  fpi_ssm_mark_failed(ssm, g_error_new(G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                                       "sensor paired with another key%s",
+                                       saved ? " (Windows)" : ""));
+}
+
+static void read_sealed_psk(FpDevice* dev, gpointer ssm)
+{
+  /* Same request as the Windows driver: {data type, 0}, no length. */
+  guint32 payload[2] = {GUINT32_TO_LE(GOODIX53XD_PSK_SEALED_FLAGS), 0};
+  GoodixCallbackInfo* cb_info = malloc(sizeof(GoodixCallbackInfo));
+
+  cb_info->callback = G_CALLBACK(on_sealed_psk);
+  cb_info->user_data = ssm;
+  goodix_send_protocol(dev, GOODIX_CMD_PRESET_PSK_READ, (guint8*) payload,
+                       sizeof payload, NULL, TRUE, GOODIX_TIMEOUT, TRUE,
+                       goodix_receive_preset_psk_read, cb_info);
+}
+
+/* Load the TLS key: the key file if present, else the all-zero key. */
+static gboolean load_psk(FpiDeviceGoodixTls53XD* self, GError** error)
+{
+  const char* path = g_getenv("GOODIX53XD_PSK_FILE");
+  g_autofree char* text = NULL;
+  g_autoptr(GError) err = NULL;
+  gsize digest_len = GOODIX53XD_PSK_LEN;
+
+  if (!path || !*path)
+    path = GOODIX53XD_PSK_FILE;
+  memset(self->psk, 0, sizeof self->psk);
+  self->psk_from_file = FALSE;
+
+  if (!g_file_get_contents(path, &text, NULL, &err)) {
+    if (!g_error_matches(err, G_FILE_ERROR, G_FILE_ERROR_NOENT)) {
+      g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                  "cannot read the key file %s: %s", path, err->message);
+      return FALSE;
+    }
+  }
+  else {
+    g_auto(GStrv) lines = g_strsplit(g_strstrip(text), "\n", 3);
+    const char* k = lines[0] ? g_strstrip(lines[0]) : "";
+    gboolean ok = strlen(k) == 2 * GOODIX53XD_PSK_LEN;
+
+    for (int i = 0; ok && i < GOODIX53XD_PSK_LEN; i++) {
+      const int hi = g_ascii_xdigit_value(k[2 * i]);
+      const int lo = g_ascii_xdigit_value(k[2 * i + 1]);
+      ok = hi >= 0 && lo >= 0;
+      self->psk[i] = hi << 4 | lo;
+    }
+    if (!ok) {
+      memset(self->psk, 0, sizeof self->psk);
+      g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                  "key file %s: the first line must be %d hex digits", path,
+                  2 * GOODIX53XD_PSK_LEN);
+      return FALSE;
+    }
+    self->psk_from_file = TRUE;
+  }
+
+  g_autoptr(GChecksum) sum = g_checksum_new(G_CHECKSUM_SHA256);
+  g_checksum_update(sum, self->psk, sizeof self->psk);
+  g_checksum_get_digest(sum, self->psk_hash, &digest_len);
+  if (self->psk_from_file)
+    fp_info("using the pairing key from %s", path);
+  goodix_tls_set_psk(self->psk, sizeof self->psk);
+  return TRUE;
+}
+
 static void check_idle(FpDevice* dev, gpointer user_data, GError* err)
 {
 
@@ -460,6 +610,10 @@ static void activate_run_state(FpiSsm* ssm, FpDevice* dev)
     case ACTIVATE_CHECK_PSK:
       goodix_send_preset_psk_read(dev, GOODIX_53XD_PSK_FLAGS, 32,
                                   check_preset_psk_read, ssm);
+      break;
+
+    case ACTIVATE_READ_SEALED_PSK:
+      read_sealed_psk(dev, ssm);
       break;
 
     case ACTIVATE_RESET:
@@ -1287,6 +1441,12 @@ static void dev_activate(FpImageDevice *img_dev) {
      * is still required before the next touch. */
     self->just_detected = FALSE;
     self->rearm_pending = FALSE;
+    GError* error = NULL;
+    if (!load_psk(self, &error)) {
+        self->active = FALSE;
+        fpi_image_device_activate_complete(img_dev, error);
+        return;
+    }
     fpi_ssm_start(fpi_ssm_new(dev, activate_run_state, ACTIVATE_NUM_STATES),
                   activate_complete);
 }
@@ -1343,6 +1503,12 @@ static void dev_resume(FpDevice* dev)
     self->calibrated = FALSE;  /* fresh base: temperature may have changed */
     self->wait_lift = FALSE;
     self->scan_done = FALSE;
+    GError* error = NULL;
+    if (!load_psk(self, &error)) {
+        self->resuming = FALSE;
+        fpi_device_resume_complete(dev, error);
+        return;
+    }
     fpi_ssm_start(fpi_ssm_new(dev, activate_run_state, ACTIVATE_NUM_STATES),
                   activate_complete);
 }
