@@ -51,8 +51,10 @@ analysing the 538d Windows driver shows that it seals its key the same way.
 
 ## Steps
 
-1. Build and install the driver as in the README (steps 1, 3), **skipping
-   step 2** (the flash).
+1. Check the sensor (README step 1), then build and install the driver **from
+   source** (README step 3, method B), **skipping step 2** (the flash). While
+   this feature is not merged, the released packages do not include it: clone
+   its branch with `git clone -b windows-pairing <repository URL>`.
 2. Let the driver save the sealed key: run `fprintd-verify` once. It fails
    with "sensor paired with another key"; the log
    (`journalctl -u fprintd -b`) says the sealed key was saved to

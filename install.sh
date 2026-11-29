@@ -27,27 +27,40 @@ deps() {
     if ! command -v apt-get >/dev/null; then
         cat <<'EOF'
 Not a Debian/Ubuntu system: install the equivalents of
-  meson ninja gcc g++ git glib2 libgusb libgudev pixman nss cairo openssl
+  meson ninja gcc g++ git glib2 libgusb libgudev udev(udev.pc) pixman nss cairo openssl
   opencv (core, imgproc) gobject-introspection fprintd pam_fprintd
 EOF
         return
     fi
-    sudo apt-get install -y --no-install-recommends build-essential meson ninja-build git \
+    # udev.pc (needed by meson): systemd-dev, or udev on older releases.
+    local udevpc=udev
+    if apt-cache show systemd-dev >/dev/null 2>&1; then udevpc=systemd-dev; fi
+    sudo apt-get install -y --no-install-recommends "$udevpc" build-essential meson ninja-build git \
         pkg-config libglib2.0-dev libgusb-dev libgudev-1.0-dev libpixman-1-dev libnss3-dev \
         libcairo2-dev libssl-dev libopencv-dev fprintd libpam-fprintd
 }
 
 build() {
     step "Sources"
+    local want have
+    want=$(cat "$REPO"/patches/*.patch | sha256sum | cut -c1-64)
     if [ ! -d "$TREE/.git" ]; then
         mkdir -p "$(dirname "$TREE")"
         git clone --branch "$UPSTREAM_BRANCH" "$UPSTREAM" "$TREE"
-        git -C "$TREE" checkout -q -b goodix-538d "$BASE"
+    fi
+    have=$(cat "$TREE/.goodix-538d-patch" 2>/dev/null || true)
+    if [ "$have" != "$want" ]; then
+        # New tree, or the patch changed since the last build (git pull):
+        # start again from the upstream commit. Build directories are kept;
+        # ninja rebuilds what changed.
+        git -C "$TREE" am --abort >/dev/null 2>&1 || true
+        git -C "$TREE" checkout -q -B goodix-538d "$BASE"
         git -C "$TREE" -c user.name=installer -c user.email=installer@localhost \
             am -q "$REPO"/patches/*.patch
+        echo "$want" > "$TREE/.goodix-538d-patch"
         echo "upstream $BASE + $(ls "$REPO"/patches/*.patch | wc -l) patch(es)"
     else
-        echo "existing tree: $(git -C "$TREE" log --oneline -1)"
+        echo "tree up to date: $(git -C "$TREE" log --oneline -1)"
     fi
     step "Build"
     [ -d "$TREE/builddir" ] ||

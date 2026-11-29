@@ -49,6 +49,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -442,6 +443,25 @@ unsigned char* sigfm_serialize_binary(SigfmImgInfo* info, int* outlen)
 SigfmImgInfo* sigfm_deserialize_binary(const unsigned char* bytes, int len)
 {
     try {
+        /* Validate the layout BEFORE decoding: the generic cv::Mat reader
+         * trusts the size fields and does not check that the data is there
+         * (truncated or corrupted input read past the buffer, or allocated
+         * whatever the header asked for). Layout: type, rows, cols (int32),
+         * rows*cols float32, quality (int32). */
+        if (!bytes || len < 16)
+            return nullptr;
+        int type, rows, cols;
+        std::memcpy(&type, bytes, 4);
+        std::memcpy(&rows, bytes + 4, 4);
+        std::memcpy(&cols, bytes + 8, 4);
+        constexpr int kMaxSide = 4096;
+        if (type != CV_32F || rows < 1 || cols < 1 || rows > kMaxSide ||
+            cols > kMaxSide)
+            return nullptr;
+        const int64_t expected = 12 + int64_t{rows} * cols * 4 + 4;
+        if (int64_t{len} != expected)
+            return nullptr;
+
         bin::stream s{bytes, bytes + len};
         auto info = std::make_unique<SigfmImgInfo>();
         s >> *info;
@@ -666,14 +686,14 @@ SigfmImgInfo* sigfm_extract(const SigfmPix* pix, int width, int height)
 {
     try {
         cv::Mat u8(height, width, CV_8UC1, const_cast<unsigned char*>(pix));
-        auto* info = new SigfmImgInfo{};
+        auto info = std::make_unique<SigfmImgInfo>();  // freed if OpenCV throws
         u8.convertTo(info->img, CV_32F);
         info->img -= cv::mean(info->img)[0];
         // The meaningful quality is the one measured by
         // sigfm_preprocess_residual; recomputed here on the quantised image
         // it is only a safeguard for callers that skip preprocessing.
         info->quality = sigfm_quality_8u(pix, width, height);
-        return info;
+        return info.release();
     }
     catch (...) {
         return nullptr;

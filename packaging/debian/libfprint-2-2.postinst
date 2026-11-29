@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ] && command -v deb-systemd-invoke >/dev/null 2>&1; then
+    # Let fprintd pick up the new library (no-op if it is not running).
+    deb-systemd-invoke try-restart fprintd.service || true
+fi
+
+#DEBHELPER#
+
+exit 0

@@ -1,0 +1,108 @@
+name: Debian package
+
+on:
+  push:
+    branches: [main, ci-debian-package]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  patch-check:
+    name: patch matches src/
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/make-patch.sh --check
+
+  deb:
+    name: .deb (${{ matrix.image }})
+    needs: patch-check
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {image: 'debian:trixie', name: trixie}
+          - {image: 'debian:bookworm', name: bookworm}
+          - {image: 'ubuntu:24.04', name: noble}
+    container:
+      image: ${{ matrix.image }}
+      env:
+        DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build tools and dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential dpkg-dev debhelper fakeroot lintian \
+            meson ninja-build pkg-config libglib2.0-dev libgusb-dev libgudev-1.0-dev \
+            libudev-dev libpixman-1-dev libnss3-dev libcairo2-dev libssl-dev libopencv-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            export PKG_REV="${GITHUB_REF_NAME#v}"
+          else
+            export PKG_REV="0.${GITHUB_RUN_NUMBER}"
+          fi
+          packaging/debian/build.sh
+
+      - name: Inspect
+        run: |
+          for f in dist/*.deb; do
+            dpkg-deb -I "$f"
+            dpkg-deb -c "$f"
+          done
+          lintian --pedantic dist/*.deb || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libfprint-2-2-${{ matrix.name }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  release:
+    name: Attach to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: deb
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: libfprint-2-2-*
+          path: dist
+          merge-multiple: true
+      - name: File names and checksums
+        run: |
+          cd dist
+          # GitHub replaces '~' in asset names: do it first so SHA256SUMS matches.
+          for f in *'~'*; do mv -- "$f" "${f//\~/.}"; done
+          sha256sum -- *.deb > SHA256SUMS
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.deb
+            dist/SHA256SUMS
+          body: |
+            libfprint with the driver for the Goodix **27c6:538d** fingerprint sensor.
+
+            Take the `.deb` for your system: `trixie` (Debian 13), `bookworm` (Debian 12)
+            or `noble` (Ubuntu 24.04). Only Debian 13 has been tested on the laptop.
+
+            ```bash
+            sudo apt install ./libfprint-2-2_*trixie_amd64.deb fprintd libpam-fprintd
+            ```
+
+            Flash the sensor first and read the
+            [installation guide](https://github.com/${{ github.repository }}#readme).
+            While this package is installed, other fingerprint readers are not supported.
+          generate_release_notes: true

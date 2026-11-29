@@ -111,3 +111,9 @@ coverage, so it is rejected once with a "retry" prompt.
   described at the top of `libfprint/sigfm/replay53xd.cpp`).
 - Constants: `GOODIX53XD_*` at the top of `goodix53xd.c`, `k*` at the top of
   `sigfm.cpp`, decision thresholds in `fpi_print_sigfm_match()`.
+
+## Tests
+
+Unit tests (synthetic data only, run under ASan/UBSan in CI) cover the
+matcher, the OTP/frame/FDT helpers and the protocol parsing:
+`tools/run-tests.sh [plain|asan|all]`. See [TESTING.md](TESTING.md).
