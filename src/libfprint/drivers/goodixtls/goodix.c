@@ -143,7 +143,7 @@ void goodix_receive_reset(FpDevice *dev, guint8 *data, guint16 length,
   }
 
   callback(dev, data[0] == 0x00 ? FALSE : TRUE,
-           GUINT16_FROM_LE(*(guint16 *)(data + sizeof(guint8))),  // TODO
+           (guint16) (data[1] | data[2] << 8),  /* LE, no unaligned load */
            cb_info->user_data, NULL);
 }
 
@@ -179,8 +179,10 @@ void goodix_receive_preset_psk_read(FpDevice *dev, guint8 *data, guint16 length,
   }
   
   GoodixPresetPskResponse* response = (GoodixPresetPskResponse*) (data + sizeof(guint8));
-  psk_len = response->length;
-  if (length < psk_len + sizeof(guint8) + sizeof(GoodixPresetPskResponse)) {
+  psk_len = GUINT32_FROM_LE(response->length);
+  /* length >= 13 here; compare without adding to the device-supplied
+   * psk_len, which would wrap in 32 bits. */
+  if (psk_len > (guint32) length - sizeof(guint8) - sizeof(GoodixPresetPskResponse)) {
     g_set_error(&error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
                 "Invalid preset PSK read reply length: %d", length);
     callback(dev, FALSE, 0x00000000, NULL, 0, cb_info->user_data, error);
@@ -294,6 +296,11 @@ void goodix_receive_protocol(FpDevice *dev, guint8 *data, guint32 length) {
       return;
   }
 
+  /* Not enforced: whether every device reply carries a correct checksum
+   * (or the 0x88 "null" one) was not verified, so only log it. */
+  if (!valid_checksum && !valid_null_checksum)
+    fp_dbg("Protocol message 0x%02x: bad checksum", cmd);
+
   if (cmd == GOODIX_CMD_ACK) {
       fp_dbg("got ack");
       goodix_receive_ack(dev, payload, payload_len, NULL, NULL);
@@ -335,6 +342,9 @@ void goodix_receive_pack(FpDevice *dev, guint8 *data, guint32 length) {
       return;
   }
 
+  if (!valid_checksum)
+    fp_dbg("Pack 0x%02x: bad header checksum (accepted)", flags);
+
   switch (flags) {
     case GOODIX_FLAGS_MSG_PROTOCOL:
         fp_dbg("Got protocol msg");
@@ -352,6 +362,10 @@ void goodix_receive_pack(FpDevice *dev, guint8 *data, guint32 length) {
     case GOODIX_FLAGS_TLS_DATA:
         fp_dbg("Got TLS data msg");
         // GOODIX 52xd: Remove first 9 to get valid TLS content
+        if (payload_len < 9) {
+            fp_warn("TLS data message too short: %u bytes", payload_len);
+            break;
+        }
         goodix_receive_done(dev, payload+9, payload_len-9, NULL);
         break;
 

@@ -42,15 +42,25 @@ EOF
 
 build() {
     step "Sources"
+    local want have
+    want=$(cat "$REPO"/patches/*.patch | sha256sum | cut -c1-64)
     if [ ! -d "$TREE/.git" ]; then
         mkdir -p "$(dirname "$TREE")"
         git clone --branch "$UPSTREAM_BRANCH" "$UPSTREAM" "$TREE"
-        git -C "$TREE" checkout -q -b goodix-538d "$BASE"
+    fi
+    have=$(cat "$TREE/.goodix-538d-patch" 2>/dev/null || true)
+    if [ "$have" != "$want" ]; then
+        # New tree, or the patch changed since the last build (git pull):
+        # start again from the upstream commit. Build directories are kept;
+        # ninja rebuilds what changed.
+        git -C "$TREE" am --abort >/dev/null 2>&1 || true
+        git -C "$TREE" checkout -q -B goodix-538d "$BASE"
         git -C "$TREE" -c user.name=installer -c user.email=installer@localhost \
             am -q "$REPO"/patches/*.patch
+        echo "$want" > "$TREE/.goodix-538d-patch"
         echo "upstream $BASE + $(ls "$REPO"/patches/*.patch | wc -l) patch(es)"
     else
-        echo "existing tree: $(git -C "$TREE" log --oneline -1)"
+        echo "tree up to date: $(git -C "$TREE" log --oneline -1)"
     fi
     step "Build"
     [ -d "$TREE/builddir" ] ||

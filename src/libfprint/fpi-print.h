@@ -52,6 +52,8 @@ FpiMatchResult fpi_print_bz3_match (FpPrint *temp,
 FpiMatchResult fpi_print_sigfm_match (FpPrint * template, FpPrint * print,
                                     gint score_threshold, GError * *error);
 gint fpi_print_sigfm_best_score (FpPrint * template, FpPrint * print);
+FpiMatchResult fpi_print_sigfm_decide (const gint *scores, guint n,
+                                       guint enrolled, gboolean *learn);
 
 /* Helpers to encode metadata into user ID strings. */
 gchar * fpi_print_generate_user_id (FpPrint * print);

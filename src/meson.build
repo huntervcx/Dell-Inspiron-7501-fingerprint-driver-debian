@@ -324,6 +324,9 @@ endif
 
 subdir('data')
 subdir('tests')
+if 'goodixtls53xd' in drivers
+    subdir('tests/goodix53xd')
+endif
 
 pkgconfig = import('pkgconfig')
 pkgconfig.generate(
