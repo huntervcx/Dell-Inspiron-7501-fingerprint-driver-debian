@@ -95,6 +95,10 @@ cd ..
 ```
 
 Run it **once**; you do not need it again unless Windows takes the sensor back.
+**Dual boot with Windows?** Instead of flashing you can try the new,
+experimental way that keeps the Windows pairing, so the reader keeps working
+in both systems: [docs/WINDOWS.md](docs/WINDOWS.md).
+
 Please do not open issues on goodix-fp-dump for problems with this driver:
 report them here. More details: [docs/FIRMWARE.md](docs/FIRMWARE.md).
 

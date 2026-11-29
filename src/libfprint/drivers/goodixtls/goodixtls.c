@@ -47,25 +47,30 @@ static GError* err_from_ssl(void)
                        msg ? msg : "unknown");
 }
 
+/* TLS pre-shared key. All-zero by default (the key written by the
+ * goodix-fp-dump flashing tool); a driver may set another one, e.g. the key
+ * Windows paired the sensor with, before starting the TLS session. */
+static guint8 tls_psk[GOODIX_TLS_PSK_MAX];
+static gsize tls_psk_len = 32;
+
+void goodix_tls_set_psk(const guint8* psk, gsize len)
+{
+    g_return_if_fail(len > 0 && len <= sizeof tls_psk);
+    memcpy(tls_psk, psk, len);
+    tls_psk_len = len;
+}
+
 static unsigned int tls_server_psk_server_callback(SSL *ssl,
                                                    const char *identity,
                                                    unsigned char *psk,
                                                    unsigned int max_psk_len) {
-  if (sizeof(goodix_511_psk_0) > max_psk_len) {
-    fp_dbg("Provided PSK R is too long for OpenSSL");
+  if (tls_psk_len > max_psk_len) {
+    fp_dbg("Provided PSK is too long for OpenSSL");
     return 0;
   }
   fp_dbg("PSK WANTED %d", max_psk_len);
-  // I don't know why we must use OPENSSL_hexstr2buf but just copying zeros
-  // doesn't work
-  const char* buff = "000000000000000000000000000000000000000000000000000000000"
-                     "0000000";
-  long len = 0;
-  unsigned char* key = OPENSSL_hexstr2buf(buff, &len);
-  memcpy(psk, key, len);
-  OPENSSL_free(key);
-
-  return len;
+  memcpy(psk, tls_psk, tls_psk_len);
+  return tls_psk_len;
 }
 
 static SSL_CTX* tls_server_create_ctx(void)
