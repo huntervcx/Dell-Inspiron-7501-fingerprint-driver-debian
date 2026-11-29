@@ -6,18 +6,24 @@ GitHub Actions for Debian 13 (trixie), Debian 12 (bookworm) and Ubuntu 24.04
 to manage the library. The source build in the README stays the reference
 method.
 
-> **Status: new and experimental.** The package builds on Debian 13. The
-> bookworm and Ubuntu builds, and installing the package on a laptop other
-> than the test machine, have not been verified by the author. Flash the
+> **Status: new and experimental.** The package builds on the three systems.
+> It has been installed and tested with a finger only on Debian 13, on the
+> test laptop; on Debian 12 and Ubuntu 24.04 only the build is checked. Flash the
 > sensor first (see [FIRMWARE.md](FIRMWARE.md)); the package does not do it.
 
 ## Install
 
 1. Download the `.deb` for your distribution from the
-   [Releases](../../../releases) page (or from the artifacts of a workflow run
-   in the Actions tab). The file name ends in `~trixie_amd64.deb`,
-   `~bookworm_amd64.deb` or `~noble_amd64.deb`. Take the one that matches your
+   [Releases](https://github.com/huntervcx/Dell-Inspiron-7501-fingerprint-driver-debian/releases/latest) page (or from the artifacts of a workflow run
+   in the Actions tab). The file name ends in `trixie_amd64.deb`,
+   `bookworm_amd64.deb` or `noble_amd64.deb`. Take the one that matches your
    system (`. /etc/os-release; echo $VERSION_CODENAME`).
+   Each release also has a `SHA256SUMS` file; to check the download:
+
+   ```bash
+   sha256sum -c --ignore-missing SHA256SUMS
+   ```
+
 2. Install it, with `fprintd` if you do not have it yet:
 
    ```bash
@@ -134,20 +140,25 @@ Set `PKG_REV=2` (for example) to change the revision in the version.
 - builds the package in `debian:trixie`, `debian:bookworm` and `ubuntu:24.04`
   containers and uploads each `.deb` as an artifact (on pushes to `main` and
   to the packaging branch, on pull requests and on demand);
-- when a tag `v*` is pushed, attaches the three `.deb` files to a GitHub
-  Release for that tag (created if needed, with generated notes).
+- when a tag `v*` is pushed, publishes a GitHub Release for that tag with the
+  three `.deb` files, a `SHA256SUMS` file, install instructions and generated
+  notes. GitHub does not allow `~` in file names, so the files are named with
+  a `.` there; the version inside the package keeps the `~`.
 
-To publish a release: `git tag v1.0 && git push origin v1.0`.
+To publish a release:
+
+```bash
+git tag v1.0.1
+git push origin v1.0.1
+```
 
 ## Known limits
 
 - amd64 only has been considered; the sensor is found in x86 laptops. Other
   architectures were not tried.
-- The upstream code needed GCC 14 fixes, which the patch contains. Debian 12
-  and Ubuntu 24.04 use older GCC (12 and 13); whether the code builds there is
-  decided by the CI run. If a distribution fails to build, it is not
-  supported by the package, and the log in Actions says why.
-- Package signatures: the `.deb` files are not signed. Check the checksum of
-  what you download against the Release page if it matters to you.
+- Debian 12 and Ubuntu 24.04 are built by CI but not tried on a machine with
+  the sensor.
+- Package signatures: the `.deb` files are not signed. `SHA256SUMS` only
+  detects a damaged download.
 - The package restarts `fprintd` when it is installed or upgraded. Removing
   it does not.

@@ -17,7 +17,7 @@ works with `fprintd` like any supported reader: lock screen, `sudo`, polkit
 - [Before you start](#before-you-start)
 - [Step 1: check your hardware](#step-1-check-your-hardware)
 - [Step 2: flash the sensor firmware (once)](#step-2-flash-the-sensor-firmware-once)
-- [Step 3: build and install the driver](#step-3-build-and-install-the-driver)
+- [Step 3: install the driver](#step-3-install-the-driver)
 - [Step 4: enroll a finger](#step-4-enroll-a-finger)
 - [Step 5: use it to log in, unlock and sudo](#step-5-use-it-to-log-in-unlock-and-sudo)
 - [Everyday use and tips](#everyday-use-and-tips)
@@ -62,8 +62,9 @@ Please read these points; they are the honest limits of this project.
   physical access could in principle read or inject USB traffic. Keep a
   strong password and keep using it for anything sensitive.
 - This is a fork of an experimental libfprint branch, not upstream libfprint.
-  It installs into `/usr/local`, where it takes precedence over your
-  distribution's libfprint. `./install.sh uninstall` reverts that.
+  It either replaces your distribution's `libfprint-2-2` package or installs
+  into `/usr/local`, where it takes precedence over it. Both can be undone
+  (see [Updating and uninstalling](#updating-and-uninstalling)).
 - Your fingerprint templates stay on your machine, in `/var/lib/fprint`
   (readable by root only), like with any fprintd driver.
 
@@ -97,7 +98,51 @@ Run it **once**; you do not need it again unless Windows takes the sensor back.
 Please do not open issues on goodix-fp-dump for problems with this driver:
 report them here. More details: [docs/FIRMWARE.md](docs/FIRMWARE.md).
 
-## Step 3: build and install the driver
+## Step 3: install the driver
+
+Pick **one** of the two methods:
+
+| | [A: package](#a-install-the-package-debian-ubuntu) | [B: from source](#b-build-from-source) |
+|---|---|---|
+| For | Debian 13, Debian 12, Ubuntu 24.04 (amd64) | any distribution |
+| Time | under a minute | a few minutes of compiling |
+| Installed in | replaces `libfprint-2-2` (managed by `apt`) | `/usr/local` |
+| Tested on the laptop | Debian 13 only | Debian 13 only |
+
+### A: install the package (Debian, Ubuntu)
+
+1. Download the `.deb` for your system from the
+   [latest release](https://github.com/huntervcx/Dell-Inspiron-7501-fingerprint-driver-debian/releases/latest). Its name contains `trixie` (Debian 13),
+   `bookworm` (Debian 12) or `noble` (Ubuntu 24.04); this prints yours:
+
+   ```bash
+   . /etc/os-release; echo $VERSION_CODENAME
+   ```
+
+2. If you installed this driver from source before, remove that copy first
+   (it would take precedence over the package):
+
+   ```bash
+   ./install.sh uninstall
+   ```
+
+3. In the download folder, install it (replace `trixie` if needed):
+
+   ```bash
+   sudo apt install ./libfprint-2-2_*trixie_amd64.deb fprintd libpam-fprintd
+   ```
+
+4. Check that the sensor is found, then go to step 4:
+
+   ```bash
+   fprintd-list $USER
+   ```
+
+The package supports **only this sensor**: while it is installed, other
+fingerprint readers stop working. Details, checksums and how to go back:
+[docs/PACKAGING.md](docs/PACKAGING.md).
+
+### B: build from source
 
 ```bash
 git clone https://github.com/huntervcx/Dell-Inspiron-7501-fingerprint-driver-debian.git
@@ -125,21 +170,6 @@ Check the result:
 All three lines should start with `[ok]`: sensor present, library
 installed, fprintd uses it.
 
-### Install from a package (new, experimental)
-
-Instead of building, you can install a `.deb` built by GitHub Actions for
-Debian 13, Debian 12 or Ubuntu 24.04 (only the Debian 13 build has been
-checked by the author):
-
-```bash
-sudo apt install ./libfprint-2-2_<version>_amd64.deb fprintd libpam-fprintd
-```
-
-It replaces your distribution's `libfprint-2-2` and supports only this
-sensor. Download it from the Releases page, see
-[docs/PACKAGING.md](docs/PACKAGING.md) for the details, the version number
-and how to go back. The source build above remains the reference method.
-
 ## Step 4: enroll a finger
 
 ```bash
@@ -164,7 +194,7 @@ has not been tested.
 
 ## Step 5: use it to log in, unlock and sudo
 
-`install.sh` never touches your authentication configuration; you choose
+Neither method touches your authentication configuration; you choose
 where the fingerprint is accepted. The full guide with all the files is in
 [docs/PAM.md](docs/PAM.md). In short, on Debian/Ubuntu:
 
@@ -195,6 +225,19 @@ terminal before closing it.
 
 ## Updating and uninstalling
 
+**Package:** download the new `.deb` from the
+[latest release](https://github.com/huntervcx/Dell-Inspiron-7501-fingerprint-driver-debian/releases/latest)
+and install it with the same `apt install` command. To go back to your
+distribution's libfprint (which does not support this sensor):
+
+```bash
+apt-cache policy libfprint-2-2        # shows the distribution's version
+sudo apt install --allow-downgrades libfprint-2-2=<that version>
+sudo systemctl restart fprintd
+```
+
+**From source:**
+
 ```bash
 git pull
 rm -rf build
@@ -205,8 +248,7 @@ A new version may change the image format; if recognition suddenly fails
 after an update, delete and re-enroll the finger (`fprintd-delete $USER`,
 then `fprintd-enroll`).
 
-To go back to your distribution's libfprint (which does not support this
-sensor):
+To remove it and use your distribution's libfprint again:
 
 ```bash
 ./install.sh uninstall
@@ -236,7 +278,7 @@ sudo systemctl restart fprintd
 
 | Symptom | Likely cause and fix |
 |---|---|
-| `No devices available` | fprintd does not use this library: run `./install.sh status`, then `sudo ldconfig && sudo systemctl restart fprintd`. Or the sensor is not a 538d (step 1). |
+| `No devices available` | fprintd does not use this library: run `./install.sh status` (source install) or `dpkg -l libfprint-2-2` (package: the version contains `goodix538d`), then `sudo ldconfig && sudo systemctl restart fprintd`. Or the sensor is not a 538d (step 1). |
 | Errors about the PSK, TLS or firmware when the device opens | The sensor does not have the key this driver expects: do step 2 again (common after using Windows). |
 | `sensor covered during calibration` | Something touched the sensor when it started. Keep it clear for a second and try again. |
 | Enrollment or unlock stops responding | Should not happen; the driver restarts its scan after an error. Run `sudo systemctl restart fprintd` and please report it with the debug log. |
@@ -249,7 +291,8 @@ sudo systemctl restart fprintd
 Open an issue with:
 
 - laptop model, distribution and version, desktop;
-- the output of `lsusb -d 27c6:` and `./install.sh status`;
+- the output of `lsusb -d 27c6:`, and of `./install.sh status` (source) or
+  `dpkg -l libfprint-2-2` (package);
 - the relevant part of `journalctl -u fprintd -b` with debug logging on.
 
 The debug log contains scores but no images. Do not attach fingerprint

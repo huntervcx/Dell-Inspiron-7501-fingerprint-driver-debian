@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-11-28)
 
 ### Added
 
@@ -8,6 +8,11 @@
   `libfprint-2-2` package with the driver; a GitHub Actions workflow builds
   it for Debian 13, Debian 12 and Ubuntu 24.04 and attaches it to releases.
   See [docs/PACKAGING.md](docs/PACKAGING.md).
+
+### Fixed
+
+- `./install.sh deps` did not install the `udev.pc` build dependency
+  (`systemd-dev`), so the build could fail on a minimal system.
 
 ## 2026-11-28
 

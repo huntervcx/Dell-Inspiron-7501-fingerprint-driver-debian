@@ -80,8 +80,29 @@ jobs:
           pattern: libfprint-2-2-*
           path: dist
           merge-multiple: true
-      - run: ls -l dist
+      - name: File names and checksums
+        run: |
+          cd dist
+          # GitHub replaces '~' in asset names: do it first so SHA256SUMS matches.
+          for f in *'~'*; do mv -- "$f" "${f//\~/.}"; done
+          sha256sum -- *.deb > SHA256SUMS
+          cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.deb
+          files: |
+            dist/*.deb
+            dist/SHA256SUMS
+          body: |
+            libfprint with the driver for the Goodix **27c6:538d** fingerprint sensor.
+
+            Take the `.deb` for your system: `trixie` (Debian 13), `bookworm` (Debian 12)
+            or `noble` (Ubuntu 24.04). Only Debian 13 has been tested on the laptop.
+
+            ```bash
+            sudo apt install ./libfprint-2-2_*trixie_amd64.deb fprintd libpam-fprintd
+            ```
+
+            Flash the sensor first and read the
+            [installation guide](https://github.com/${{ github.repository }}#readme).
+            While this package is installed, other fingerprint readers are not supported.
           generate_release_notes: true
