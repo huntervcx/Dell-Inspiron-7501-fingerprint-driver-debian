@@ -10,6 +10,9 @@ works with `fprintd` like any supported reader: lock screen, `sudo`, polkit
 > running Debian 13 (trixie) with KDE Plasma 6.3 on Wayland. Other
 > distributions and desktops should work but have not been tested. Reports
 > are welcome (see [Reporting problems](#reporting-problems)).
+>
+> Also reported working on a Dell Inspiron 5406 (Debian 13, Hyprland,
+> polkitd).
 
 ## Contents
 
